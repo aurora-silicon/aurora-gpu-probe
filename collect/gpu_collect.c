@@ -78,7 +78,7 @@ at_(const char *path)
 static const struct program { const char *name; int (*main)(int, char **); bool traced; int mb; /* memory it takes, at most */ bool external; } programs[] = {
    {"raw_cases", raw_cases_main, false, 50, false}, {"measure", measure_main, false, 900, false}, {"litmus", litmus_main, false, 200, false}, {"litmus_render", litmus_render_main, true, 200, false}, {"litmus_gen", litmus_gen_main, false, 200, false}, {"measure_render", measure_render_main, false, 200, false},
    {"test_render", test_render_main, false, 200, false}, {"peaks", peaks_main, false, 1250 /* "owner", not in the plan: 1600 */, false}, {"peaks_render", peaks_render_main, false, 1100, false},
-   {"vk_spill", NULL, false, 512, true}, {"vk_tex", NULL, false, 512, true},
+   {"vk_spill", NULL, false, 512, true}, {"vk_tex", NULL, false, 512, true}, {"vk_occ", NULL, false, 512, true}, {"vk_gfx", NULL, false, 512, true},
 #ifdef TEST
    {"fake", fake_main, true, 10, false}, {"fake_render", fake_main, true, 10, false}, {"fake_big", fake_main, true, 1 << 30, false},
 #endif
@@ -578,12 +578,14 @@ start(const struct step *p, int out[2], int err[2])
       prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
       setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0}); prctl(PR_SET_PDEATHSIG, SIGKILL); if (getppid() != parent) _exit(126);
       if (chdir(work)) { perror(work); _exit(126); }
-      const bool is_tex = !strcmp(p->program->name, "vk_tex");
-      if (!*helper || access(helper, X_OK)) { fprintf(stderr, "aurora-gpu-spill not found beside %s; skipping Vulkan %s sweep\n", NAME, is_tex ? "texture" : "spill"); _exit(RAW_REFUSED); }
+      const char *suite = !strcmp(p->program->name, "vk_tex") ? "tex"
+                        : !strcmp(p->program->name, "vk_occ") ? "occ"
+                        : !strcmp(p->program->name, "vk_gfx") ? "gfx" : NULL;
+      if (!*helper || access(helper, X_OK)) { fprintf(stderr, "aurora-gpu-spill not found beside %s; skipping Vulkan %s sweep\n", NAME, suite ? suite : "spill"); _exit(RAW_REFUSED); }
       char chip[32]; soc_label(chip, sizeof(chip));
       char *argv_spill[] = {"aurora-gpu-spill", "--chip", chip, NULL};
-      char *argv_tex[] = {"aurora-gpu-spill", "--suite", "tex", "--chip", chip, NULL};
-      char **argv_ext = is_tex ? argv_tex : argv_spill;
+      char *argv_suite[] = {"aurora-gpu-spill", "--suite", (char *)suite, "--chip", chip, NULL};
+      char **argv_ext = suite ? argv_suite : argv_spill;
       char *env_ext[8]; int en = 0;
       env_ext[en++] = "MESA_SHADER_CACHE_DISABLE=1";
       env_ext[en++] = "HOME=/nonexistent";
@@ -962,8 +964,8 @@ preflight(const struct fleet *f)
 }
 static const char usage[] =
    "usage: sudo ./" NAME " [plan] [options]     measures this Mac's GPU and writes one results file here.\n"
-   "  (default)      all: one-shot probe (~12-16 min) — check, Vulkan spill & texture sweeps, compute/render timings & peaks, and safe ordering tests\n"
-   "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill & texture sweeps, single-queue compute ordering)\n"
+   "  (default)      all: one-shot probe (~14-18 min) — check, Vulkan spill/texture/occupancy/graphics sweeps, compute/render timings & peaks, and safe ordering tests\n"
+   "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill/texture/occupancy sweeps, single-queue compute ordering)\n"
    "  --no-render    skip rendering steps\n"
    "  --list         show the steps of the plan and exit\n"
    "  --yes          do not prompt before starting\n"
@@ -1006,7 +1008,7 @@ main(int argc, char **argv)
       for (uint32_t k = 0; k < N(fleets); k++) if (!strcmp(fleets[k].name, def)) { fleet = &fleets[k]; break; }
    }
    plan = fleet->name; read_plan(fleet_text(fleet), plan); our_fans = fleet->fans;
-   uint32_t chosen = 0; for (uint32_t i = 0; i < step_n; i++) { steps[i].left_out = !render && strstr(steps[i].program->name, "render"); chosen += !steps[i].left_out; }
+   uint32_t chosen = 0; for (uint32_t i = 0; i < step_n; i++) { steps[i].left_out = !render && (strstr(steps[i].program->name, "render") || !strcmp(steps[i].program->name, "vk_gfx")); chosen += !steps[i].left_out; }
 #else
    for (int i = 1; i < argc; i++) {
       const bool more = i + 1 < argc; const char *a = argv[i];

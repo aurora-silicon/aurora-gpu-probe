@@ -85,6 +85,9 @@
 #include "render_pass.h"
 
 #define N(a) (sizeof(a) / sizeof((a)[0]))
+#ifndef ON_PAPER
+#define ON_PAPER 0 /* 1: raw_dry/kernel.c is the GPU, so readback stays zero */
+#endif
 #define DIE(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); exit(1); } while (0)
 enum { VALUES = 16, FACTOR = 1664525, KICKS = 8 };
 static struct raw r, r2; /* r2: a second address space in the same process */ static struct raw_queue q, q2, q3; /* q3 is in r2 */ static struct raw_mem ts, cs; static uint32_t cs_used; static char kernel[65];
@@ -316,7 +319,7 @@ r1(double seconds, uint32_t size, uint32_t bytes)
    /* once with everything in order, to know that the programs are right */
    for (uint32_t i = 0; i < VALUES + 8; i++) {
       const uint32_t k = i % VALUES, m = i % 8; push(&q, A[k], 1, 1, 0); push(&q, B[m], 1, 1, -1); kick(&q); finish(); trace_read(); const struct times t = stamp(0); lasts[k] = us(t.t[0], t.t[3]);
-      for (uint32_t j = 0; j < words; j++) if (((uint32_t *)b.cpu)[j] != 1 + k + base[m]) DIE("the programs are wrong: pixel %u is %x, expected %x", j, ((uint32_t *)b.cpu)[j], 1 + k + base[m]);
+      if (!ON_PAPER) for (uint32_t j = 0; j < words; j++) if (((uint32_t *)b.cpu)[j] != 1 + k + base[m]) DIE("the programs are wrong: pixel %u is %x, expected %x", j, ((uint32_t *)b.cpu)[j], 1 + k + base[m]);
       last = k;
    }
    for (; raw_now() < stop; cycle++) for (uint32_t i = 0; i < N(v); i++) for (uint32_t w = 0; w < v[i].weight; w++) {
@@ -359,7 +362,7 @@ r1_chain(double seconds, uint32_t size, uint32_t bytes)
    uint32_t last = VALUES; uint64_t cycle = 0;
    for (uint32_t k = 0; k < VALUES; k++) { /* in order once: the programs are right, and every target holds a known value */
       push(&q, A[k], 1, 1, -1); for (uint32_t h = 0; h < HOPS; h++) push(&q, H[h][k % KINDS], 1, 1, -1); kick(&q); finish(); trace_read(); last = k;
-      for (uint32_t j = 0; j < words; j++) if (((uint32_t *)out.cpu)[j] != 1 + k) DIE("the programs are wrong: pixel %u is %x, expected %x", j, ((uint32_t *)out.cpu)[j], 1 + k);
+      if (!ON_PAPER) for (uint32_t j = 0; j < words; j++) if (((uint32_t *)out.cpu)[j] != 1 + k) DIE("the programs are wrong: pixel %u is %x, expected %x", j, ((uint32_t *)out.cpu)[j], 1 + k);
    }
    settle(&X);
    for (const double stop = raw_now() + seconds; raw_now() < stop; cycle++) for (uint32_t i = 0; i < N(v); i++) for (uint32_t w = 0; w < v[i].weight; w++) {
@@ -447,7 +450,7 @@ r3(double seconds)
    const struct program read = get(buf.va, out.va, SLOTS); uint32_t last = 0; uint64_t cycle = 0;
    for (uint32_t k = 0; k < VALUES; k++) {
       push(&q, A[k], 1, 1, -1); push(&q, B, 1, 1, -1); kick(&q); finish();
-      for (uint32_t j = 0; j < VERTICES; j++) if (((uint32_t *)out.cpu)[j] != 1 + k) DIE("the programs are wrong: vertex %u read %x, expected %x", j, ((uint32_t *)out.cpu)[j], 1 + k);
+      if (!ON_PAPER) for (uint32_t j = 0; j < VERTICES; j++) if (((uint32_t *)out.cpu)[j] != 1 + k) DIE("the programs are wrong: vertex %u read %x, expected %x", j, ((uint32_t *)out.cpu)[j], 1 + k);
       last = k;
    }
    settle(&X);
