@@ -780,6 +780,7 @@ power(bool *mains, int *battery) /* battery: percent, -1 for a Mac without one *
 {
    *mains = false; *battery = -1; glob_t g = {0}; if (glob(AT("/sys/class/power_supply/*"), 0, NULL, &g)) return;
    for (size_t i = 0; i < g.gl_pathc; i++) {
+      char scope[32]; FMT(400, scope_path, "%s/scope", g.gl_pathv[i]); read_real(scope_path, scope, sizeof(scope)); if (!strcmp(scope, "Device")) continue; /* a wireless keyboard or mouse */
       char v[32]; FMT(400, type, "%s/type", g.gl_pathv[i]); read_real(type, v, sizeof(v)); const bool b = !strcmp(v, "Battery"); FMT(400, value, "%s/%s", g.gl_pathv[i], b ? "capacity" : "online"); read_real(value, v, sizeof(v)); if (!*v) continue;
       if (b) *battery = atoi(v); else *mains |= atoi(v) > 0;
    }
