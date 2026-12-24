@@ -2,8 +2,8 @@
  * Loads libvulkan.so.1 dynamically at runtime so no Vulkan SDK or dev headers are needed to build.
  * Exits with code 3 (RAW_REFUSED) if Vulkan is unavailable on this machine.
  *
- * Usage: aurora-gpu-spill [--chip <name>] [--iters N]
- * Emits one JSONL record per (variant, grid, rounds) to stdout. */
+ * Usage: aurora-gpu-spill [--suite spill|tex] [--chip <name>] [--iters N]
+ * Emits one JSONL record per measurement row to stdout. */
 #include <dlfcn.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -84,20 +84,38 @@ typedef struct {
     PFN_vkDestroyDevice DestroyDevice;
     PFN_vkGetDeviceQueue GetDeviceQueue;
     PFN_vkCreateBuffer CreateBuffer;
+    PFN_vkDestroyBuffer DestroyBuffer;
     PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements;
     PFN_vkAllocateMemory AllocateMemory;
+    PFN_vkFreeMemory FreeMemory;
     PFN_vkBindBufferMemory BindBufferMemory;
+    PFN_vkCreateImage CreateImage;
+    PFN_vkDestroyImage DestroyImage;
+    PFN_vkGetImageMemoryRequirements GetImageMemoryRequirements;
+    PFN_vkBindImageMemory BindImageMemory;
+    PFN_vkCreateImageView CreateImageView;
+    PFN_vkDestroyImageView DestroyImageView;
+    PFN_vkCreateSampler CreateSampler;
+    PFN_vkDestroySampler DestroySampler;
+    PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
+    PFN_vkCmdCopyBufferToImage CmdCopyBufferToImage;
     PFN_vkMapMemory MapMemory;
     PFN_vkUnmapMemory UnmapMemory;
     PFN_vkCreateDescriptorSetLayout CreateDescriptorSetLayout;
+    PFN_vkDestroyDescriptorSetLayout DestroyDescriptorSetLayout;
     PFN_vkCreatePipelineLayout CreatePipelineLayout;
+    PFN_vkDestroyPipelineLayout DestroyPipelineLayout;
     PFN_vkCreateDescriptorPool CreateDescriptorPool;
+    PFN_vkDestroyDescriptorPool DestroyDescriptorPool;
     PFN_vkAllocateDescriptorSets AllocateDescriptorSets;
     PFN_vkUpdateDescriptorSets UpdateDescriptorSets;
     PFN_vkCreateCommandPool CreateCommandPool;
+    PFN_vkDestroyCommandPool DestroyCommandPool;
     PFN_vkAllocateCommandBuffers AllocateCommandBuffers;
     PFN_vkCreateQueryPool CreateQueryPool;
+    PFN_vkDestroyQueryPool DestroyQueryPool;
     PFN_vkCreateFence CreateFence;
+    PFN_vkDestroyFence DestroyFence;
     PFN_vkCreateShaderModule CreateShaderModule;
     PFN_vkDestroyShaderModule DestroyShaderModule;
     PFN_vkCreateComputePipelines CreateComputePipelines;
@@ -227,13 +245,22 @@ static void print_json_str(const char *s) {
     putchar('"');
 }
 
+#include "tex_probe.h"
+
 int main(int argc, char **argv) {
     const char *chip = "unknown";
-    int iters = 15;
+    const char *suite = "spill";
+    int iters = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--chip") && i + 1 < argc) chip = argv[++i];
+        else if (!strcmp(argv[i], "--suite") && i + 1 < argc) suite = argv[++i];
         else if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = atoi(argv[++i]);
     }
+    if (strcmp(suite, "spill") && strcmp(suite, "tex")) {
+        fprintf(stderr, "unknown --suite %s (expected spill or tex)\n", suite);
+        return 2;
+    }
+    if (iters < 0) iters = !strcmp(suite, "tex") ? 11 : 15;
     if (iters < 3) iters = 3;
     if (iters > 64) iters = 64;
 
@@ -330,9 +357,12 @@ int main(int argc, char **argv) {
     LOAD_DEV(dev, AllocateDescriptorSets);
     LOAD_DEV(dev, UpdateDescriptorSets);
     LOAD_DEV(dev, CreateCommandPool);
+    LOAD_DEV(dev, DestroyCommandPool);
     LOAD_DEV(dev, AllocateCommandBuffers);
     LOAD_DEV(dev, CreateQueryPool);
+    LOAD_DEV(dev, DestroyQueryPool);
     LOAD_DEV(dev, CreateFence);
+    LOAD_DEV(dev, DestroyFence);
     LOAD_DEV(dev, CreateShaderModule);
     LOAD_DEV(dev, DestroyShaderModule);
     LOAD_DEV(dev, CreateComputePipelines);
@@ -358,6 +388,22 @@ int main(int argc, char **argv) {
     VkQueue q = NULL; vk.GetDeviceQueue(dev, qfam, 0, &q);
     double period = pr.limits.timestampPeriod;
 
+    VkCommandPool cp = 0; VkCommandBuffer cb = NULL; VkQueryPool qp = 0; VkFence fen = 0;
+    CHECK(vk.CreateCommandPool(dev, &(VkCommandPoolCreateInfo){T(COMMAND_POOL_CREATE_INFO), .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qfam}, 0, &cp));
+    CHECK(vk.AllocateCommandBuffers(dev, &(VkCommandBufferAllocateInfo){T(COMMAND_BUFFER_ALLOCATE_INFO), .commandPool = cp, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1}, &cb));
+    CHECK(vk.CreateQueryPool(dev, &(VkQueryPoolCreateInfo){T(QUERY_POOL_CREATE_INFO), .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2}, 0, &qp));
+    CHECK(vk.CreateFence(dev, &(VkFenceCreateInfo){T(FENCE_CREATE_INFO)}, 0, &fen));
+
+    if (!strcmp(suite, "tex")) {
+        run_tex_suite(dev, &pr, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        vk.DestroyFence(dev, fen, 0);
+        vk.DestroyQueryPool(dev, qp, 0);
+        vk.DestroyCommandPool(dev, cp, 0);
+        vk.DestroyDevice(dev, 0);
+        vk.DestroyInstance(inst, 0);
+        return 0;
+    }
+
     VkDescriptorSetLayoutBinding bs[2] = {
         {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
@@ -378,12 +424,6 @@ int main(int argc, char **argv) {
         {T(WRITE_DESCRIPTOR_SET), .dstSet = ds, .dstBinding = 1, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[1]},
     };
     vk.UpdateDescriptorSets(dev, 2, ws, 0, 0);
-
-    VkCommandPool cp = 0; VkCommandBuffer cb = NULL; VkQueryPool qp = 0; VkFence fen = 0;
-    CHECK(vk.CreateCommandPool(dev, &(VkCommandPoolCreateInfo){T(COMMAND_POOL_CREATE_INFO), .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qfam}, 0, &cp));
-    CHECK(vk.AllocateCommandBuffers(dev, &(VkCommandBufferAllocateInfo){T(COMMAND_BUFFER_ALLOCATE_INFO), .commandPool = cp, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1}, &cb));
-    CHECK(vk.CreateQueryPool(dev, &(VkQueryPoolCreateInfo){T(QUERY_POOL_CREATE_INFO), .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2}, 0, &qp));
-    CHECK(vk.CreateFence(dev, &(VkFenceCreateInfo){T(FENCE_CREATE_INFO)}, 0, &fen));
 
     static const struct { uint32_t w, h, rounds; } GRIDS[] = {
         {1920, 1080, 4},

@@ -99,7 +99,7 @@ It **never** includes serial numbers, hostnames, usernames, file paths, running 
 | Phase | Time | What it measures |
 | --- | --- | --- |
 | 1. Sanity check (`raw_cases`, `measure verify`) | ~15 s | Verifies chip, driver UAPI, and basic compute correctness |
-| 2. Vulkan register-spill sweep (`aurora-gpu-spill`) | ~25 s | 17 embedded SPIR-V shaders (array + pure-SSA RA spills, `0–800 B` scratch) via Vulkan timestamps + Borealis pipeline stats (auto-skips if Vulkan is unavailable) |
+| 2. Vulkan register-spill, texture & `imageStore` sweeps (`aurora-gpu-spill`) | ~65 s | 17 embedded register-spill SPIR-V shaders (`0–800 B` scratch) plus 2D texture (`r32f`/`rgba8`/`rgba16f`, L1→DRAM, `batch=4`/`1`) and `imageStore` throughput sweeps via Vulkan timestamps + Borealis pipeline stats (auto-skips if Vulkan is unavailable) |
 | 3. Compute & render timings/peaks (`measure`, `peaks`, `measure_render`, `peaks_render`) | ~8–10 min | ALU, memory/cache bandwidth, occupancy, overlap, launch rate, pixel fill/clear/store, and vertex rate |
 | 4. Safe compute & render ordering (`litmus`, `litmus_render`) | ~4–5 min | Barrier and cache-visibility rules across launches, packets, queues, renders, and the CPU (omits known hang-prone packets) |
 

@@ -46,18 +46,27 @@ probe_flow() { plan 'fake ok\nfake ok 4\n'; $k --yes > screen; is "default plan 
 probe_spill() {
    cat > fake-spill <<'SH'
 #!/bin/sh
-printf '{"test":"spill","chip":"%s","us_med":10.0}\n' "$2"
+suite=spill; chip=unknown
+while [ $# -gt 0 ]; do
+   case "$1" in --suite) suite=$2; shift 2;; --chip) chip=$2; shift 2;; *) shift;; esac
+done
+if [ "$suite" = tex ]; then
+   printf '{"test":"tex_rate","chip":"%s","us_med":250.0}\n' "$chip"
+   printf '{"test":"img_store","chip":"%s","us_med":70.0}\n' "$chip"
+else
+   printf '{"test":"spill","chip":"%s","us_med":10.0}\n' "$chip"
+fi
 SH
    chmod +x fake-spill
-   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\n'
-   FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill runs helper and records JSONL rows" "$? $(states ./*.jsonl)$(grep -c '"test":"spill","chip":"t8103"' ./*.jsonl)" "0 done done 1"
+   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
+   FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run helper and record JSONL rows" "$? $(states ./*.jsonl)$(grep -c '"test":"spill","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"tex_rate","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"img_store","chip":"t8103"' ./*.jsonl)" "0 done done done 1 1 1"
    fresh
    printf '#!/bin/sh\necho "no Vulkan" >&2; exit 3\n' > fake-spill-refuse; chmod +x fake-spill-refuse
-   FAKE_SPILL=$PWD/fake-spill-refuse $k --yes > screen; is "vk_spill exit 3 marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused end partial false"
+   FAKE_SPILL=$PWD/fake-spill-refuse $k --yes > screen; is "vk_spill/vk_tex exit 3 mark refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused end partial false"
    fresh
-   FAKE_SPILL=/nonexistent/aurora-gpu-spill $k --yes > screen; is "missing helper marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused end partial false"
+   FAKE_SPILL=/nonexistent/aurora-gpu-spill $k --yes > screen; is "missing helper marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused end partial false"
    fresh
-   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill runs on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl)" "0 done done 1"; }
+   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "0 done done done 1 1"; }
 
 probe_fans() { export FAKE_ROOT=1; plan 'fake ok\n'; $k check --yes > screen; is "check never touches fans" "$(fan)$(grep -ho '"fans":[a-z]*' ./*check*.jsonl)" '0"fans":false'
    fresh; plan 'fake slow 2\n'; $K --yes > screen & wait_for '[ "$(fan)" = 5900 ]'; echo "ok    all runs fans at full speed"; wait; is "   and restores them" "$((10#$(fan)))" 0
@@ -78,8 +87,8 @@ probe_plans() { unset FAKE_PLAN; local p; for p in all ultra check first second 
    is "default --list matches all" "$($k --list)" "$(cat all.list)"
    is "--two-dies --list matches ultra" "$($k --two-dies --list)" "$(cat ultra.list)"
    is "no hang-prone packets in any plan" "$(cat "$here"/collect/plans/*.txt | sed 's/ *#.*//' | grep -E '^(litmus (C[18]([:+]|$)|BARRIERONLY)|litmus_render (R2|R8curestores|R8second))|may-hang|vary|depth|arith|owner$' | grep -vx 'measure owner')" ""
-   is "all includes vk_spill" "$(grep -c '^vk_spill' all.list)" 1
-   is "ultra includes vk_spill and no rendering" "$(grep -c '^vk_spill' ultra.list) $(grep -c render ultra.list)" "1 0"
+   is "all includes vk_spill and vk_tex" "$(grep -c '^vk_spill' all.list) $(grep -c '^vk_tex' all.list)" "1 1"
+   is "ultra includes vk_spill, vk_tex and no rendering" "$(grep -c '^vk_spill' ultra.list) $(grep -c '^vk_tex' ultra.list) $(grep -c render ultra.list)" "1 1 0"
    is "all --no-render removes all render steps" "$($k --list --no-render | grep -c render)" 0; }
 
 paper_chip() { local g=$1 line p a n=0 no=0 bad=; while read -r line; do read -ra a <<< "$line"; p=${a[0]}; a=("${a[@]:1}")

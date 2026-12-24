@@ -8,6 +8,7 @@ raw_cases 3                    # 1s [any] two launches and a barrier
 raw_cases 4                    # 1s [any] [opt] one launch that reads its size from memory
 measure verify                 # 2s [any] arithmetic, memory and register probes against the CPU
 vk_spill                       # 40s [any] [opt] Vulkan register-spill and occupancy sweep
+vk_tex                         # 25s [any] [opt] Vulkan 2D texture and imageStore throughput sweep
 measure placement              # 2s which core gets what across both dies
 litmus C4:1/3                  # 11s which barrier reaches a second address
 litmus C4:2/3                  # 11s which barrier reaches a second address
