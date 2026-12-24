@@ -52,8 +52,7 @@ check_chip(const struct raw *r)
    if (i->sched_tier < DRM_AURORA_TIER_CLASSIC || i->sched_tier > DRM_AURORA_TIER_SKSM_HAL300) raw_refuse(r, "this kind of firmware scheduler");
    if (hal == 400 && !(i->feat_compat & DRM_AURORA_FEAT_G18_COMPUTE_RESOURCES)) raw_refuse(r, "an M6 whose kernel does not take the sizes of a program");
    if (g != 15) return;
-   /* M3. Mesa puts waiting instructions in all shaders of the smallest one. The others take the M4's launch when their firmware says so. */
-   if (i->gpu_variant == 'G') raw_refuse(r, "the extra waiting that this chip needs in shaders");
+   /* Single-die M3 (G15G, G15S, G15C) uses AGX3b shaders and the M4 launch format when firmware advertises compute TI spill launch. */
    if (i->num_dies > 1) raw_refuse(r, "an M3 with two dies");
    if (!(i->feat_compat & DRM_AURORA_FEAT_COMPUTE_TI_SPILL_LAUNCH)) raw_refuse(r, "the launch format of this older firmware");
 }

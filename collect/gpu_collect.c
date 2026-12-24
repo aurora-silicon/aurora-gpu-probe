@@ -874,7 +874,6 @@ ask_chip(void) /* would the test programs refuse this chip? They look at it in a
 #ifdef TEST
       const char *ref = getenv("FAKE_REFUSE");
       if (ref) { fprintf(stderr, "%s\n", strcmp(ref, "1") ? ref : "G18G, HAL400: this command format is not done"); _exit(RAW_REFUSED); }
-      if (info.gpu_generation == 15 && info.gpu_variant == 'G') { fprintf(stderr, "G15G, HAL100: the extra waiting that this chip needs in shaders is not supported, so it was not run\n"); _exit(RAW_REFUSED); }
 #else
       static struct raw r; raw_open(&r);
 #endif
