@@ -33,6 +33,9 @@ probe_refuses_chip() { plan 'fake ok\n'; plan_=check
 probe_refuses_state() { plan 'fake ok\n'; plan_=check
    put sys/class/power_supply/ac/online 0; $k check --yes > screen; is "refuses: no charger" "$? $(ls ./*.jsonl 2>/dev/null)" "2 "; tree
    put sys/class/power_supply/bat/capacity 29; no "low battery" "29%"; rm -r tree/sys/class/power_supply/bat; no "MacBook without battery" "no battery"
+   put sys/class/power_supply/hid-mouse/type Battery; put sys/class/power_supply/hid-mouse/scope Device; put sys/class/power_supply/hid-mouse/capacity 90
+   rm -r tree/sys/class/power_supply/bat; no "MacBook without battery, with a wireless mouse" "no battery"
+   rm -r tree/sys/class/power_supply/bat; put sys/class/power_supply/ac/online 0; put proc/device-tree/model 'Apple Mac mini Test'; $k check --yes > screen; is "a Mac mini with a wireless mouse runs" "$? $(verdict ./*.jsonl)" "0 end pass false"; fresh; rm -r tree/sys/class/power_supply/hid-mouse; tree
    put proc/meminfo 'MemAvailable:   1900000 kB'; no "little memory" "MB of memory"
    echo '3,5,6,-;drm_aurora 206400000.gpu: GPU work of a client failed (EIO)' > kmsg; no "GPU failed before" "already failed.*of a client failed"
    FAKE_KMSG=/nowhere no "no kernel log" "cannot be read"
