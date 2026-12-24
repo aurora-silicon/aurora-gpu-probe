@@ -2,7 +2,7 @@
  * Loads libvulkan.so.1 dynamically at runtime so no Vulkan SDK or dev headers are needed to build.
  * Exits with code 3 (RAW_REFUSED) if Vulkan is unavailable on this machine.
  *
- * Usage: aurora-gpu-spill [--suite spill|tex] [--chip <name>] [--iters N]
+ * Usage: aurora-gpu-spill [--suite spill|tex|occ|gfx] [--chip <name>] [--iters N]
  * Emits one JSONL record per measurement row to stdout. */
 #include <dlfcn.h>
 #include <stdbool.h>
@@ -120,7 +120,18 @@ typedef struct {
     PFN_vkCreateShaderModule CreateShaderModule;
     PFN_vkDestroyShaderModule DestroyShaderModule;
     PFN_vkCreateComputePipelines CreateComputePipelines;
+    PFN_vkCreateGraphicsPipelines CreateGraphicsPipelines;
     PFN_vkDestroyPipeline DestroyPipeline;
+    PFN_vkCreateRenderPass CreateRenderPass;
+    PFN_vkDestroyRenderPass DestroyRenderPass;
+    PFN_vkCreateFramebuffer CreateFramebuffer;
+    PFN_vkDestroyFramebuffer DestroyFramebuffer;
+    PFN_vkCmdBeginRenderPass CmdBeginRenderPass;
+    PFN_vkCmdEndRenderPass CmdEndRenderPass;
+    PFN_vkCmdSetViewport CmdSetViewport;
+    PFN_vkCmdSetScissor CmdSetScissor;
+    PFN_vkCmdBindVertexBuffers CmdBindVertexBuffers;
+    PFN_vkCmdDraw CmdDraw;
     PFN_vkResetCommandBuffer ResetCommandBuffer;
     PFN_vkBeginCommandBuffer BeginCommandBuffer;
     PFN_vkEndCommandBuffer EndCommandBuffer;
@@ -247,6 +258,8 @@ static void print_json_str(const char *s) {
 }
 
 #include "tex_probe.h"
+#include "occ_probe.h"
+#include "gfx_probe.h"
 
 int main(int argc, char **argv) {
     const char *chip = "unknown";
@@ -259,11 +272,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--driver-info")) driver_info_only = true;
         else if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = atoi(argv[++i]);
     }
-    if (strcmp(suite, "spill") && strcmp(suite, "tex")) {
-        fprintf(stderr, "unknown --suite %s (expected spill or tex)\n", suite);
+    if (strcmp(suite, "spill") && strcmp(suite, "tex") && strcmp(suite, "occ") && strcmp(suite, "gfx")) {
+        fprintf(stderr, "unknown --suite %s (expected spill, tex, occ, or gfx)\n", suite);
         return 2;
     }
-    if (iters < 0) iters = !strcmp(suite, "tex") ? 11 : 15;
+    if (iters < 0) iters = !strcmp(suite, "occ") ? 9 : (!strcmp(suite, "tex") || !strcmp(suite, "gfx")) ? 11 : 15;
     if (iters < 3) iters = 3;
     if (iters > 64) iters = 64;
 
@@ -325,10 +338,11 @@ int main(int argc, char **argv) {
     if (qfc > 16) qfc = 16;
     vk.GetPhysicalDeviceQueueFamilyProperties(pd, &qfc, qfs);
     uint32_t qfam = UINT32_MAX;
+    VkFlags need_q = !strcmp(suite, "gfx") ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT;
     for (uint32_t i = 0; i < qfc; i++) {
-        if ((qfs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && qfs[i].timestampValidBits > 0) { qfam = i; break; }
+        if ((qfs[i].queueFlags & need_q) && qfs[i].timestampValidBits > 0) { qfam = i; break; }
     }
-    if (qfam == UINT32_MAX) REFUSE("no compute queue with timestamp support");
+    if (qfam == UINT32_MAX) REFUSE("no %s queue with timestamp support", !strcmp(suite, "gfx") ? "graphics" : "compute");
 
     VkPhysicalDeviceMemoryProperties mp = {0};
     vk.GetPhysicalDeviceMemoryProperties(pd, &mp);
@@ -410,8 +424,10 @@ int main(int argc, char **argv) {
     CHECK(vk.CreateQueryPool(dev, &(VkQueryPoolCreateInfo){T(QUERY_POOL_CREATE_INFO), .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2}, 0, &qp));
     CHECK(vk.CreateFence(dev, &(VkFenceCreateInfo){T(FENCE_CREATE_INFO)}, 0, &fen));
 
-    if (!strcmp(suite, "tex")) {
-        run_tex_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
+    if (!strcmp(suite, "tex") || !strcmp(suite, "occ") || !strcmp(suite, "gfx")) {
+        if (!strcmp(suite, "tex")) run_tex_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        else if (!strcmp(suite, "occ")) run_occ_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        else run_gfx_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
         vk.DestroyFence(dev, fen, 0);
         vk.DestroyQueryPool(dev, qp, 0);
         vk.DestroyCommandPool(dev, cp, 0);

@@ -79,7 +79,7 @@ static ProbeImage tex_make_image(VkDevice dev, const VkPhysicalDeviceMemoryPrope
                                  VkQueue q, VkCommandBuffer cb, VkFence fen,
                                  VkBuffer staging, VkDeviceSize stg_bytes,
                                  uint32_t dim, uint32_t fmt, uint32_t bpp,
-                                 VkFlags usage, uint32_t final_layout) {
+                                 VkFlags usage, uint32_t final_layout, VkFlags dst_stage) {
     ProbeImage o = {0};
     TEX_SETUP(vk.CreateImage(dev, &(VkImageCreateInfo){T(IMAGE_CREATE_INFO),
         .imageType = VK_IMAGE_TYPE_2D, .format = fmt, .extent = {dim, dim, 1},
@@ -125,7 +125,7 @@ static ProbeImage tex_make_image(VkDevice dev, const VkPhysicalDeviceMemoryPrope
         .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .newLayout = final_layout,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = o.img, .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-    vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, NULL, 0, NULL, 1, &b2);
+    vk.CmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, dst_stage, 0, 0, NULL, 0, NULL, 1, &b2);
     CHECK(vk.EndCommandBuffer(cb));
     CHECK(vk.QueueSubmit(q, 1, &(VkSubmitInfo){T(SUBMIT_INFO), .commandBufferCount = 1, .pCommandBuffers = &cb}, fen));
     CHECK(vk.WaitForFences(dev, 1, &fen, 1, 10000000000ull));
@@ -284,7 +284,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
     /* Spin up GPU P-state before timing. */
     {
         ProbeImage tw = tex_make_image(dev, mp, q, cb, fen, stg, STG_BYTES, 1024, VK_FORMAT_R32_SFLOAT, 4,
-                                       VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                       VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         BIND_SAMPLED(tw.view, smp_lin);
         TexProbePC pc = {GW, GH, ROUNDS, 4095, 1.0f / 1024.0f, 1.0f / 1024.0f, 1.0f / 1024.0f, 0.0f};
         double a, b, c, d;
@@ -304,7 +304,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
             uint32_t dim = RATE_DIMS[di];
             uint32_t kib = (uint32_t)((uint64_t)dim * dim * FMTS[fi].bpp / 1024ull);
             ProbeImage im = tex_make_image(dev, mp, q, cb, fen, stg, STG_BYTES, dim, FMTS[fi].fmt, FMTS[fi].bpp,
-                                           VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                           VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             for (int filt = 0; filt < 2; filt++) {
                 BIND_SAMPLED(im.view, filt ? smp_lin : smp_near);
                 TexProbePC pc = {GW, GH, ROUNDS, 4095, 1.0f / (float)dim, 1.0f / (float)dim, 1.0f / (float)dim, 0.0f};
@@ -328,7 +328,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
             uint32_t dim = SPAN_DIMS[di];
             uint32_t kib = (uint32_t)((uint64_t)dim * dim * bpp / 1024ull);
             ProbeImage im = tex_make_image(dev, mp, q, cb, fen, stg, STG_BYTES, dim, vfmt, bpp,
-                                           VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                           VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             BIND_SAMPLED(im.view, smp_lin);
             TexProbePC pc = {GW, GH, ROUNDS, 4095, 1.0f / (float)GW, 1.0f / (float)GH, 1.0f / (float)dim, 0.0f};
             double med, q1, q3, sp;
@@ -360,7 +360,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
             uint64_t cov_y = (dim <= 4 * GH) ? dim : (uint64_t)(4 * GH);
             uint32_t kib = (uint32_t)(cov_x * cov_y * bpp / 1024ull);
             ProbeImage im = tex_make_image(dev, mp, q, cb, fen, 0, 0, dim, vfmt, bpp,
-                                           VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL);
+                                           VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             VkDescriptorImageInfo ii = {.imageView = im.view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet w = {T(WRITE_DESCRIPTOR_SET), .dstSet = ds_img, .dstBinding = 0, .descriptorCount = 1,
                 .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, .pImageInfo = &ii};
@@ -375,7 +375,6 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
     }
 
     #undef BIND_SAMPLED
-    #undef TEX_SETUP
     for (int i = 0; i < 4; i++) {
         vk.DestroyPipeline(dev, pipes[i], 0);
         vk.DestroyShaderModule(dev, sms[i], 0);

@@ -59,7 +59,7 @@ sudo ./aurora-gpu-probe
 
 ### Two-die Ultra Macs (M1 Ultra, M2 Ultra, M5 Ultra)
 
-Multi-die chips use a gentler single-queue plan (`ultra`, ~2 minutes, no rendering). Pass `--two-dies`:
+Multi-die chips use a gentler single-queue plan (`ultra`, ~4–5 minutes, no rendering). Pass `--two-dies`:
 
 ```bash
 sudo ./aurora-gpu-probe --two-dies
@@ -99,9 +99,9 @@ It **never** includes serial numbers, hostnames, usernames, file paths, running 
 | Phase | Time | What it measures |
 | --- | --- | --- |
 | 1. Sanity check (`raw_cases`, `measure verify`) | ~15 s | Verifies chip, driver UAPI, and basic compute correctness |
-| 2. Vulkan register-spill, texture & `imageStore` sweeps (`aurora-gpu-spill`) | ~65 s | 17 embedded register-spill SPIR-V shaders (`0–800 B` scratch) plus 2D texture (`r32f`/`rgba8`/`rgba16f`, L1→DRAM, `batch=4`/`1`) and `imageStore` throughput sweeps via Vulkan timestamps + Borealis pipeline stats (auto-skips if Vulkan is unavailable) |
+| 2. Vulkan calibration sweeps (`aurora-gpu-spill`: `vk_spill`, `vk_tex`, `vk_occ`, `vk_gfx`) | ~110 s | Register-spill (`0–800 B` scratch), 2D texture & `imageStore` throughput, zero-spill occupancy latency-hiding (`1024→384` threads/core across ALU, L2/DRAM texture, and pointer-chase SSBO), and graphics pipeline calibration (FS ALU, FS texture, smooth/flat varying interpolation, 1/2/4-target MRT store bandwidth, VS ALU & vertex attributes) via Vulkan timestamps + Borealis pipeline stats (auto-skips if Vulkan is unavailable; `vk_gfx` skipped by `--no-render`) |
 | 3. Compute & render timings/peaks (`measure`, `peaks`, `measure_render`, `peaks_render`) | ~8–10 min | ALU, memory/cache bandwidth, occupancy, overlap, launch rate, pixel fill/clear/store, and vertex rate |
-| 4. Safe compute & render ordering (`litmus`, `litmus_render`) | ~4–5 min | Barrier and cache-visibility rules across launches, packets, queues, renders, and the CPU (omits known hang-prone packets) |
+| 4. Safe compute & render ordering (`litmus`, `litmus_render`) | ~6–7 min | Barrier, texture-cache, and render-ring ordering rules across launches, packets, queues, renders (`R1`, `R1chain`, `R3`, `R4`–`R10`, `C2texture`, `C4image`, `C6image`), and the CPU (omits known hang-prone packets) |
 
 ## Testing without an Apple GPU
 
