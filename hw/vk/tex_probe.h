@@ -170,6 +170,7 @@ static void tex_measure_one(VkDevice dev, VkQueue q, VkCommandBuffer cb, VkQuery
 }
 
 static void tex_emit_row(const char *test, const char *chip, const VkPhysicalDeviceProperties *pr,
+                         const VkPhysicalDeviceDriverProperties *drv,
                          const char *variant, const char *fmt, const char *filter, const char *pattern,
                          uint32_t dim, uint32_t kib, int batch, uint32_t w, uint32_t h, uint32_t rounds,
                          const PipeStats *st, double med, double q1, double q3, double spread) {
@@ -177,6 +178,10 @@ static void tex_emit_row(const char *test, const char *chip, const VkPhysicalDev
     print_json_str(chip);
     printf(",\"gpu\":");
     print_json_str(pr->deviceName);
+    printf(",\"driver_name\":");
+    print_json_str(drv->driverName);
+    printf(",\"driver_info\":");
+    print_json_str(drv->driverInfo);
     printf(",\"driver_version\":%u,\"variant\":\"%s\",\"fmt\":\"%s\",\"filter\":\"%s\",\"pattern\":\"%s\","
            "\"tex_dim\":%u,\"footprint_kib\":%u,\"batch\":%d,\"w\":%u,\"h\":%u,\"rounds\":%u,"
            "\"instrs\":%d,\"alu\":%d,\"code_size\":%d,\"gprs\":%d,\"scratch\":%d,\"threads\":%d,"
@@ -188,6 +193,7 @@ static void tex_emit_row(const char *test, const char *chip, const VkPhysicalDev
 }
 
 static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
+                          const VkPhysicalDeviceDriverProperties *drv,
                           const VkPhysicalDeviceMemoryProperties *mp,
                           VkQueue q, VkCommandBuffer cb, VkQueryPool qp, VkFence fen,
                           bool has_pep, const char *chip, int iters) {
@@ -304,7 +310,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
                 TexProbePC pc = {GW, GH, ROUNDS, 4095, 1.0f / (float)dim, 1.0f / (float)dim, 1.0f / (float)dim, 0.0f};
                 double med, q1, q3, sp;
                 tex_measure_one(dev, q, cb, qp, fen, period, pipes[0], pl_tex, ds_tex, &pc, sizeof pc, GW, GH, iters, &med, &q1, &q3, &sp);
-                tex_emit_row("tex_rate", chip, pr, "tex_b4", FMTS[fi].name, filt ? "linear" : "nearest", "coherent",
+                tex_emit_row("tex_rate", chip, pr, drv, "tex_b4", FMTS[fi].name, filt ? "linear" : "nearest", "coherent",
                              dim, kib, 4, GW, GH, ROUNDS, &pstats[0], med, q1, q3, sp);
             }
             tex_destroy_image(dev, &im);
@@ -327,11 +333,11 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
             TexProbePC pc = {GW, GH, ROUNDS, 4095, 1.0f / (float)GW, 1.0f / (float)GH, 1.0f / (float)dim, 0.0f};
             double med, q1, q3, sp;
             tex_measure_one(dev, q, cb, qp, fen, period, pipes[0], pl_tex, ds_tex, &pc, sizeof pc, GW, GH, iters, &med, &q1, &q3, &sp);
-            tex_emit_row("tex_span", chip, pr, "tex_b4", fname, "linear", "full_span",
+            tex_emit_row("tex_span", chip, pr, drv, "tex_b4", fname, "linear", "full_span",
                          dim, kib, 4, GW, GH, ROUNDS, &pstats[0], med, q1, q3, sp);
             if (dim == 64 || dim == 1024 || dim == 4096) {
                 tex_measure_one(dev, q, cb, qp, fen, period, pipes[1], pl_tex, ds_tex, &pc, sizeof pc, GW, GH, iters, &med, &q1, &q3, &sp);
-                tex_emit_row("tex_span", chip, pr, "tex_b1", fname, "linear", "full_span",
+                tex_emit_row("tex_span", chip, pr, drv, "tex_b1", fname, "linear", "full_span",
                              dim, kib, 1, GW, GH, ROUNDS, &pstats[1], med, q1, q3, sp);
             }
             tex_destroy_image(dev, &im);
@@ -362,7 +368,7 @@ static void run_tex_suite(VkDevice dev, const VkPhysicalDeviceProperties *pr,
             ImgStorePC pc = {GW, GH, 8, dim - 1, dim - 1, 0.25f, 0.75f, 0};
             double med, q1, q3, sp;
             tex_measure_one(dev, q, cb, qp, fen, period, pipes[pi], pl_img, ds_img, &pc, sizeof pc, GW, GH, iters, &med, &q1, &q3, &sp);
-            tex_emit_row("img_store", chip, pr, f ? "img_store_rgba16f" : "img_store_rgba8", fname, "none", "tiled_full",
+            tex_emit_row("img_store", chip, pr, drv, f ? "img_store_rgba16f" : "img_store_rgba8", fname, "none", "tiled_full",
                          dim, kib, 1, GW, GH, 8, &pstats[pi], med, q1, q3, sp);
             tex_destroy_image(dev, &im);
         }

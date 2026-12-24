@@ -559,7 +559,7 @@ deal(void)
 {
    static const uint32_t local[] = {32, 64, 128, 256}, tenths[] = {5, 10, 15, 20, 40, 80}; uint32_t *o = out.cpu; const uint32_t cores = r.info.num_cores_total; enum { TIMES = 25 };
    for (uint32_t l = 0; l < N(local); l++) for (uint32_t g = 0; g < N(tenths); g++) for (uint32_t n = 1; n <= 2; n++) {
-      const uint32_t groups = cores * tenths[g] / 10, th = groups * local[l]; double used[2] = {0}, busiest[2] = {0}, together = 0;
+      const uint32_t groups = cores * tenths[g] / 10, th = groups * local[l]; if (!groups) continue; double used[2] = {0}, busiest[2] = {0}, together = 0;
       for (int t = 0; t < TIMES; t++) {
          struct work w[2]; for (uint32_t k = 0; k < n; k++) w[k] = work("where", th, 1, 1, local[l], 1, (uint64_t[]){out.va + k * th * 4ull, 4000, th}, 3);
          if (n == 2) w[0].next = &w[1];

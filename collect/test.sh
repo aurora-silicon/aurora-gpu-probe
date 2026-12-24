@@ -46,6 +46,10 @@ probe_flow() { plan 'fake ok\nfake ok 4\n'; $k --yes > screen; is "default plan 
 probe_spill() {
    cat > fake-spill <<'SH'
 #!/bin/sh
+if [ "$1" = --driver-info ]; then
+   printf 'DRIVER_NAME\tBorealis\nDRIVER_INFO\tMesa 26.1.0-devel (git-0123456789)\n'
+   exit 0
+fi
 suite=spill; chip=unknown
 while [ $# -gt 0 ]; do
    case "$1" in --suite) suite=$2; shift 2;; --chip) chip=$2; shift 2;; *) shift;; esac
@@ -58,15 +62,27 @@ else
 fi
 SH
    chmod +x fake-spill
-   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
+   put sys/class/drm/renderD128/device/devfreq/gpu/available_frequencies '502000000 1735000000'
+   put sys/class/drm/renderD128/device/agx_stats $'busy_ns 100\npstate 1\nachieved_frequency_hz 0'
+   plan 'fake slow 1 # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
    FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run helper and record JSONL rows" "$? $(states ./*.jsonl)$(grep -c '"test":"spill","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"tex_rate","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"img_store","chip":"t8103"' ./*.jsonl)" "0 done done done 1 1 1"
+   has "info records vulkan_driver and mesa_version" '"vulkan_driver":"Borealis","mesa_version":"Mesa 26.1.0-devel (git-0123456789)"' ./*.jsonl
+   has "info records devfreq clocks_mhz fallback with state 0" '"clocks_mhz":\[0,502,1735\]' ./*.jsonl
+   has "devfreq pstate 1 maps to 502 MHz" '"clock":{"mhz_min":502,"mhz_median":502,"mhz_max":502,' ./*.jsonl
+   put sys/class/drm/renderD128/device/agx_stats 'busy_ns 100'
    fresh
    printf '#!/bin/sh\necho "no Vulkan" >&2; exit 3\n' > fake-spill-refuse; chmod +x fake-spill-refuse
    FAKE_SPILL=$PWD/fake-spill-refuse $k --yes > screen; is "vk_spill/vk_tex exit 3 mark refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused end partial false"
    fresh
    FAKE_SPILL=/nonexistent/aurora-gpu-spill $k --yes > screen; is "missing helper marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused end partial false"
    fresh
-   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "0 done done done 1 1"; }
+   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "0 done done done 1 1"
+   fresh
+   plan 'raw_cases 5 # 1s [any] empty\nmeasure verify # 2s [any] verify\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
+   FAKE_GPU="15G 100 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "G15G (M3) refuses raw steps but runs vk_spill and vk_tex" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "5 refused refused done done end partial false 1 1"
+   has "   and records G15G refusal reason" "the extra waiting that this chip needs in shaders" ./*.jsonl
+   fresh
+   FAKE_REFUSE=1 FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "FAKE_REFUSE with Vulkan steps falls back to Vulkan probes" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl)" "5 refused refused done done end partial false 1"; }
 
 probe_fans() { export FAKE_ROOT=1; plan 'fake ok\n'; $k check --yes > screen; is "check never touches fans" "$(fan)$(grep -ho '"fans":[a-z]*' ./*check*.jsonl)" '0"fans":false'
    fresh; plan 'fake slow 2\n'; $K --yes > screen & wait_for '[ "$(fan)" = 5900 ]'; echo "ok    all runs fans at full speed"; wait; is "   and restores them" "$((10#$(fan)))" 0
@@ -89,7 +105,9 @@ probe_plans() { unset FAKE_PLAN; local p; for p in all ultra check first second 
    is "no hang-prone packets in any plan" "$(cat "$here"/collect/plans/*.txt | sed 's/ *#.*//' | grep -E '^(litmus (C[18]([:+]|$)|BARRIERONLY)|litmus_render (R2|R8curestores|R8second))|may-hang|vary|depth|arith|owner$' | grep -vx 'measure owner')" ""
    is "all includes vk_spill and vk_tex" "$(grep -c '^vk_spill' all.list) $(grep -c '^vk_tex' all.list)" "1 1"
    is "ultra includes vk_spill, vk_tex and no rendering" "$(grep -c '^vk_spill' ultra.list) $(grep -c '^vk_tex' ultra.list) $(grep -c render ultra.list)" "1 1 0"
-   is "all --no-render removes all render steps" "$($k --list --no-render | grep -c render)" 0; }
+   is "all --no-render removes all render steps" "$($k --list --no-render | grep -c render)" 0
+   is "M6 HAL400 enables safe compute measure/peaks ([any]) and skips weak-barrier/render/litmus" \
+      "$(grep -c '\[any\]' "$here/collect/plans/all.txt") $(grep -E '^(measure (round|deal|pile|flight|beside)|test_render|measure_render|peaks_render|litmus)' "$here/collect/plans/all.txt" | grep -c '\[any\]')" "28 0"; }
 
 paper_chip() { local g=$1 line p a n=0 no=0 bad=; while read -r line; do read -ra a <<< "$line"; p=${a[0]}; a=("${a[@]:1}")
       case $p in litmus) a[0]=${a[0]%%[:+]*}:1/100;; litmus_render) a=("${a[0]}" 0.05 "${a[2]}" "${a[3]}");; esac
@@ -107,7 +125,15 @@ probe_paper() { local c g
    for c in "litmus C1:1/100" "litmus_render R8curestores 0.05 128 1"; do
       RAW_DRY=g16s RAW_DRY_KIT=1 "$t/paper_${c%% *}" ${c#* } > o 2> e
       is "barrier-only packet caught: $c" "$(($? > 0)) $(grep -c 'only a barrier' e)" "1 1"
-   done; }
+   done
+   RAW_DRY=g17p-5c RAW_DRY_KIT=1 timeout 30 "$t/paper_peaks" spread > p5.o 2> p5.e
+   is "g17p-5c (5-core A18 Pro): peaks spread passes without bad grid" "$? $(grep -c '"test":"spread"' p5.o) $(grep -c 'bad grid' p5.e)" "0 118 0"
+   RAW_DRY=g17p-5c RAW_DRY_KIT=1 timeout 30 "$t/paper_measure" deal > m5.o 2> m5.e
+   is "g17p-5c (5-core A18 Pro): measure deal passes" "$? $(($(grep -c '"test":"deal"' m5.o) > 0))" "0 1"
+   RAW_DRY=g18g RAW_DRY_KIT=1 timeout 60 "$t/paper_peaks" verify clock best core size bandwidth starts spread > pm6.o 2> pm6.e
+   is "g18g (M6 HAL400): all [any] peaks steps pass M6 packet checks" "$? $(($(grep -c '^PACKET' pm6.o) > 0)) $(grep -c 'would refuse' pm6.e)" "0 1 0"
+   RAW_DRY=g18g RAW_DRY_KIT=1 timeout 60 "$t/paper_measure" launch alu memory owner occupancy placement lanes footprint reach core crowd > mm6.o 2> mm6.e
+   is "g18g (M6 HAL400): all [any] measure steps pass M6 packet checks" "$? $(($(grep -c '^PACKET' mm6.o) > 0)) $(grep -c 'would refuse' mm6.e)" "0 1 0"; }
 
 here=$PWD; export FAKE_HOST=$(uname -n) FAKE_ALLOW_ROOT=1
 groups="probe_refuses_chip probe_refuses_state probe_flow probe_spill probe_fans probe_private probe_messages probe_dies probe_plans probe_paper"

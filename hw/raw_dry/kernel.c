@@ -38,7 +38,7 @@ static const struct chip { const char *name; uint32_t gen; char variant; uint32_
    {"g15g", 15, 'G', 100, CLASSIC, 1, 1, 10, K32, LIST | SPILL}, {"g15s", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST | SPILL}, {"g15s-old", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST},
    {"g15c", 15, 'C', 100, CLASSIC, 1, 4, 10, K32, LIST | SPILL}, {"g15d", 15, 'D', 100, CLASSIC, 2, 8, 10, K32, LIST | SPILL},
    {"g16g", 16, 'G', 200, CLASSIC, 1, 1, 10, K48, LIST}, {"g16s", 16, 'S', 200, NEW2, 1, 2, 10, K48, 0}, {"g16c", 16, 'C', 200, NEW2, 1, 4, 10, K48, 0},
-   {"g17p", 17, 'P', 200, NEW2, 1, 1, 6, K48, DRM_AURORA_FEAT_COMPUTE_ATTACHMENTS}, {"g17p-new", 17, 'P', 200, NEW3, 1, 1, 6, K48, SIZES | EARLY},
+   {"g17p", 17, 'P', 200, NEW2, 1, 1, 6, K48, DRM_AURORA_FEAT_COMPUTE_ATTACHMENTS}, {"g17p-5c", 17, 'P', 200, NEW2, 1, 1, 5, K48, DRM_AURORA_FEAT_COMPUTE_ATTACHMENTS}, {"g17p-new", 17, 'P', 200, NEW3, 1, 1, 6, K48, SIZES | EARLY},
    {"g17g", 17, 'G', 300, NEW3, 1, 1, 10, K64, SIZES | EARLY}, {"g17s", 17, 'S', 300, NEW3, 1, 2, 10, K64, SIZES | EARLY}, {"g17c", 17, 'C', 300, NEW3, 1, 4, 10, K64, SIZES | EARLY | PAIRS}, {"g17d", 17, 'D', 300, NEW3, 2, 8, 10, K64, SIZES | PAIRS},
    {"g18g", 18, 'G', 400, NEW3, 1, 2, 6, K128, M6 | EARLY}, {"g18g-old", 18, 'G', 400, NEW3, 1, 2, 6, K128, LIST}, {"g19g", 19, 'G', 500, NEW3, 1, 2, 6, K128, ~0ull},
 };

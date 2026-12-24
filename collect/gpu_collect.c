@@ -381,15 +381,37 @@ find_clocks(void)
 #ifdef TEST
    if (getenv("FAKE_TREE")) tree = getenv("FAKE_TREE");
 #endif
-   snprintf(stats_path, sizeof(stats_path), "%s/sys/class/drm%s/device/agx_stats", tree, name); FMT(160, want, "/sys/class/drm%s/device/of_node/operating-points-v2", name);
-   uint8_t a[4], b[4], hz[8]; glob_t g = {0}; const int f = open(want, O_RDONLY | O_CLOEXEC); if (f < 0) return; const bool ok = read(f, a, 4) == 4; close(f);
-   if (!ok || glob("/proc/device-tree/opp-table*/opp*/opp-hz", 0, NULL, &g)) return; /* sorted: opp00, opp01 ... */
-   for (size_t i = 0; i < g.gl_pathc && clock_n < N(clocks); i++) {
-      char *path = g.gl_pathv[i]; FMT(300, table, "%.*s/phandle", (int)(strchr(path + strlen("/proc/device-tree/"), '/') - path), path); int t = open(table, O_RDONLY | O_CLOEXEC); if (t < 0) continue;
-      const bool ours = read(t, b, 4) == 4 && !memcmp(a, b, 4); close(t); if (!ours || (t = open(path, O_RDONLY | O_CLOEXEC)) < 0) continue;
-      if (read(t, hz, 8) == 8) { uint64_t v = 0; for (int k = 0; k < 8; k++) v = v << 8 | hz[k]; clocks[clock_n++] = v / 1000000; } close(t);
+   snprintf(stats_path, sizeof(stats_path), "%s/sys/class/drm%s/device/agx_stats", tree, name);
+   FMT(200, want, "%s/sys/class/drm%s/device/of_node/operating-points-v2", tree, name);
+   uint8_t a[4], b[4], hz[8]; glob_t g = {0}; const int f = open(want, O_RDONLY | O_CLOEXEC);
+   if (f >= 0) {
+      const bool ok = read(f, a, 4) == 4; close(f);
+      FMT(200, opp_glob, "%s/proc/device-tree/opp-table*/opp*/opp-hz", tree);
+      const size_t prefix = strlen(tree) + strlen("/proc/device-tree/");
+      if (ok && !glob(opp_glob, 0, NULL, &g)) { /* sorted: opp00, opp01 ... */
+         for (size_t i = 0; i < g.gl_pathc && clock_n < N(clocks); i++) {
+            char *path = g.gl_pathv[i]; char *slash = strchr(path + prefix, '/'); if (!slash) continue;
+            FMT(360, table, "%.*s/phandle", (int)(slash - path), path); int t = open(table, O_RDONLY | O_CLOEXEC); if (t < 0) continue;
+            const bool ours = read(t, b, 4) == 4 && !memcmp(a, b, 4); close(t); if (!ours || (t = open(path, O_RDONLY | O_CLOEXEC)) < 0) continue;
+            if (read(t, hz, 8) == 8) { uint64_t v = 0; for (int k = 0; k < 8; k++) v = v << 8 | hz[k]; clocks[clock_n++] = v / 1000000; } close(t);
+         }
+         globfree(&g);
+      }
    }
-   globfree(&g);
+   if (clock_n) return;
+   FMT(200, df_glob, "%s/sys/class/drm%s/device/devfreq/*/available_frequencies", tree, name);
+   if (!glob(df_glob, 0, NULL, &g)) {
+      FILE *df = g.gl_pathc ? fopen(g.gl_pathv[0], "re") : NULL;
+      unsigned long long v = 0;
+      /* devfreq emits active freq_table entries without state 0 (off); keep clocks[0] = 0 so clocks[pstate] matches read_clock(). */
+      while (df && clock_n < N(clocks) && fscanf(df, "%llu", &v) == 1) {
+         const uint32_t mhz = v / 1000000;
+         if (!clock_n && mhz) clocks[clock_n++] = 0;
+         if (clock_n < N(clocks)) clocks[clock_n++] = mhz;
+      }
+      if (df) fclose(df);
+      globfree(&g);
+   }
 }
 static void
 read_clock(void)
@@ -474,22 +496,74 @@ soc_label(char *out, size_t size)
                    : (info.chip_id == 0x6050 && info.gpu_variant == 'D') ? "d" : "";
    snprintf(out, size, "t%x%s", info.chip_id, suf);
 }
+static void
+spill_helper(char *out, size_t size)
+{
+   *out = 0;
+#ifdef TEST
+   const char *fake = getenv("FAKE_SPILL");
+   if (fake) { snprintf(out, size, "%s", fake); return; }
+#endif
+   char self[480]; const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+   if (n > 0) { self[n] = 0; char *slash = strrchr(self, '/'); if (slash) *slash = 0; snprintf(out, size, "%s/aurora-gpu-spill", self); }
+}
+static char vk_driver[256], vk_driver_info[256];
+static void
+find_vulkan(void)
+{
+   vk_driver[0] = vk_driver_info[0] = 0;
+#ifdef TEST
+   if (!getenv("FAKE_SPILL")) return;
+#endif
+   char helper[512]; spill_helper(helper, sizeof(helper));
+   if (!*helper || access(helper, X_OK)) return;
+   int p[2]; if (pipe2(p, O_CLOEXEC)) return;
+   fflush(NULL); const pid_t pid = fork(); if (pid < 0) { close(p[0]); close(p[1]); return; }
+   if (!pid) {
+      const int nothing = open("/dev/null", O_RDWR);
+      if (nothing >= 0) { dup2(nothing, 0); dup2(nothing, 2); close(nothing); }
+      dup2(p[1], 1); close(p[0]); close(p[1]);
+      for (int s = 1; s < 32; s++) signal(s, SIG_DFL);
+      alarm(5); become_user();
+      prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+      setrlimit(RLIMIT_CORE, &(struct rlimit){0, 0});
+      char *argv_ext[] = {"aurora-gpu-spill", "--driver-info", NULL};
+      char *env_ext[8]; int en = 0;
+      env_ext[en++] = "MESA_SHADER_CACHE_DISABLE=1";
+      env_ext[en++] = "HOME=/nonexistent";
+      static const char *const pass_env[] = {"VK_ICD_FILENAMES", "VK_DRIVER_FILES", "XDG_DATA_DIRS"};
+      char env_buf[3][512];
+      for (uint32_t k = 0; k < N(pass_env); k++) {
+         const char *v = getenv(pass_env[k]);
+         if (v && *v) { snprintf(env_buf[k], sizeof(env_buf[k]), "%s=%s", pass_env[k], v); env_ext[en++] = env_buf[k]; }
+      }
+      env_ext[en] = NULL;
+      execve(helper, argv_ext, env_ext);
+      _exit(127);
+   }
+   close(p[1]);
+   char buf[1024]; size_t have = 0;
+   while (have + 1 < sizeof(buf)) {
+      const ssize_t n = read(p[0], buf + have, sizeof(buf) - 1 - have);
+      if (n > 0) have += n;
+      else if (n < 0 && errno == EINTR) continue;
+      else break;
+   }
+   buf[have] = 0; close(p[0]);
+   int state = 0; while (waitpid(pid, &state, 0) < 0 && errno == EINTR) { }
+   if (!WIFEXITED(state) || WEXITSTATUS(state)) return;
+   for (char *s = buf, *l; (l = strsep(&s, "\n"));) {
+      if (!strncmp(l, "DRIVER_NAME\t", 12)) snprintf(vk_driver, sizeof(vk_driver), "%s", l + 12);
+      else if (!strncmp(l, "DRIVER_INFO\t", 12)) snprintf(vk_driver_info, sizeof(vk_driver_info), "%s", l + 12);
+   }
+}
 #define STARTED NAME ": a step" /* the name the supervisor gives the process of a step */
 static pid_t
 start(const struct step *p, int out[2], int err[2])
 {
    if (pipe2(out, O_CLOEXEC) || pipe2(err, O_CLOEXEC)) DIE("pipe: %s", strerror(errno));
    char helper[512] = "";
-   if (p->program->external) {
-#ifdef TEST
-      const char *fake = getenv("FAKE_SPILL");
-      if (fake) snprintf(helper, sizeof(helper), "%s", fake);
-#endif
-      if (!*helper) {
-         char self[480]; const ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
-         if (n > 0) { self[n] = 0; char *slash = strrchr(self, '/'); if (slash) *slash = 0; snprintf(helper, sizeof(helper), "%s/aurora-gpu-spill", self); }
-      }
-   }
+   if (p->program->external) spill_helper(helper, sizeof(helper));
    const int trace = tracing && p->program->traced ? open(TRACE "/trace_pipe", O_RDONLY | O_CLOEXEC) : -1, nothing = open("/dev/null", O_RDONLY | O_CLOEXEC); const pid_t parent = getpid(), pid = fork();
    if (pid < 0) DIE("fork: %s", strerror(errno));
    if (pid) { setpgid(pid, pid); close(out[1]); close(err[1]); if (trace >= 0) close(trace); close(nothing); return pid; }
@@ -713,6 +787,7 @@ static void
 info_row(bool have_fans, const char *plan, int busy)
 {
    struct utsname u; uname(&u);
+   find_vulkan();
 #ifdef TEST
    if (getenv("FAKE_RELEASE")) snprintf(u.release, sizeof(u.release), "%s", getenv("FAKE_RELEASE"));
 #endif
@@ -727,6 +802,8 @@ info_row(bool have_fans, const char *plan, int busy)
    FILE *f = fopen(AT("/sys/module/drm_aurora/notes/.note.gnu.build-id"), "re"); const size_t got = f ? fread(note_, 1, sizeof(note_), f) : 0; if (f) fclose(f);
    if (got > 16 && !memcmp(note_ + 12, "GNU", 4)) for (size_t i = 16; i < got && i < 36; i++) snprintf(id + 2 * (i - 16), 3, "%02x", note_[i]);
    add(&t, ",\"driver_srcversion\":\"%s\",\"driver_id\":\"%s\"", source, id);
+   add(&t, ",\"vulkan_driver\":"); add_string(&t, vk_driver);
+   add(&t, ",\"mesa_version\":"); add_string(&t, vk_driver_info);
    add(&t, ",\"timestamp_hz\":%llu,\"root\":%s,\"fans\":%s,\"trace\":%s,\"kernel_log\":%s,\"kernel_log_whole\":%s,\"built\":\"" BUILT "\",\"model\":", (unsigned long long)info.timestamp_freq_hz, root ? "true" : "false", have_fans ? "true" : "false", tracing ? "true" : "false", kmsg >= 0 ? "true" : "false", kmsg >= 0 && log_whole ? "true" : "false"); add_string(&t, model);
    add(&t, ",\"board\":"); add_string(&t, board); add(&t, ",\"mains\":%s,\"battery\":%d,\"memory_free_mb\":%ld,\"gpu_busy_percent\":%d,\"plan\":\"%s\",\"steps\":%u,\"clocks_mhz\":[", mains ? "true" : "false", battery, memory_mb(), busy, plan, step_n);
    for (uint32_t i = 0; i < clock_n; i++) add(&t, i ? ",%u" : "%u", clocks[i]); add(&t, "]}"); row(t.s, t.n); free(t.s);
@@ -754,15 +831,19 @@ open_files(const char *resume, const char *plan_name)
    if (last != '\n') row("", 0); /* the last line was cut off by a crash: end it, so that the next one stands alone */
 }
 
+static char raw_unsupported[300]; /* why raw DRM steps cannot run on this chip; Vulkan steps may still run */
 static const struct step *
 gate(uint32_t i) /* a check that did not pass makes the steps that rest on it worthless */
 {
    const char *p = steps[i].program->name; const bool render = strstr(p, "render") && strcmp(p, "test_render");
    for (uint32_t k = 0; k < i; k++) if (steps[k].status && !steps[k].done && (!strcmp(steps[k].command, "measure verify") || (!strcmp(steps[k].program->name, "raw_cases") && !(steps[k].optional && !strcmp(steps[k].status, "refused"))) || (!strcmp(steps[k].command, "peaks verify") && !strcmp(p, "peaks")) || (render && !strcmp(steps[k].program->name, "test_render"))))
-      if (!strcmp(steps[k].status, "failed") || !strcmp(steps[k].status, "refused") || !strcmp(steps[k].status, "timeout") || !strcmp(steps[k].status, "gpu_error") || !strcmp(steps[k].status, "skipped")) return &steps[k];
+      if (!strcmp(steps[k].status, "failed") || !strcmp(steps[k].status, "refused") || !strcmp(steps[k].status, "timeout") || !strcmp(steps[k].status, "gpu_error") || !strcmp(steps[k].status, "skipped")) {
+         if (steps[i].program->external && !strcmp(steps[k].status, "refused")) continue; /* Vulkan probes do not depend on raw DRM encoders */
+         return &steps[k];
+      }
    return NULL;
 }
-static double left(uint32_t i) { double s = 0; for (; i < step_n; i++) if (!steps[i].left_out) s += steps[i].seconds + 0.5; return s; }
+static double left(uint32_t i) { double s = 0; for (; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external)) s += steps[i].seconds + 0.5; return s; }
 
 #define UNCLEARED "not testable on this chip: it gets only strong barriers, and this test needs others"
 /* ---- the fleet: what must be true before anything runs on a Mac that is not ours ---- */
@@ -791,7 +872,9 @@ ask_chip(void) /* would the test programs refuse this chip? They look at it in a
    if (!pid) {
       dup2(p[1], 2); alarm(10); become_user();
 #ifdef TEST
-      if (getenv("FAKE_REFUSE")) { fprintf(stderr, "G18G, HAL400: this command format is not done\n"); _exit(RAW_REFUSED); }
+      const char *ref = getenv("FAKE_REFUSE");
+      if (ref) { fprintf(stderr, "%s\n", strcmp(ref, "1") ? ref : "G18G, HAL400: this command format is not done"); _exit(RAW_REFUSED); }
+      if (info.gpu_generation == 15 && info.gpu_variant == 'G') { fprintf(stderr, "G15G, HAL100: the extra waiting that this chip needs in shaders is not supported, so it was not run\n"); _exit(RAW_REFUSED); }
 #else
       static struct raw r; raw_open(&r);
 #endif
@@ -799,7 +882,7 @@ ask_chip(void) /* would the test programs refuse this chip? They look at it in a
    }
    close(p[1]); for (ssize_t n, have = 0; (n = read(p[0], why + have, sizeof(why) - 1 - have)) > 0;) have += n;
    close(p[0]); waitpid(pid, &state, 0); why[strcspn(why, "\n")] = 0; if (WIFEXITED(state) && !WEXITSTATUS(state)) return;
-   if (WIFEXITED(state) && WEXITSTATUS(state) == RAW_REFUSED) { snprintf(unsupported, sizeof(unsupported), "%s", *why ? why : "the test programs refuse it"); return; }
+   if (WIFEXITED(state) && WEXITSTATUS(state) == RAW_REFUSED) { snprintf(raw_unsupported, sizeof(raw_unsupported), "%s", *why ? why : "the test programs refuse it"); return; }
    DIE("the GPU driver does not work with this program (%s)", *why ? why : "no answer");
 }
 static bool passed[N(fleets)]; /* with this program and since the Mac started */
@@ -850,14 +933,21 @@ preflight(const struct fleet *f)
    if (info.gpu_generation < 13 || info.gpu_generation > 18 || !strchr(info.num_dies == 2 ? "D" : "PGSC", g) || !g || info.num_dies > 2) { snprintf(unsupported, sizeof(unsupported), "this chip (%s, %u dies) is not one that these tests were made for", chip, info.num_dies); return -1; }
    if (info.num_dies == 2 && !two_dies) { snprintf(unsupported, sizeof(unsupported), "the %s has two dies, and these tests are new on such chips; pass --two-dies to run the safe two-die plan", chip); return -1; }
    if (info.num_dies == 2 && strcmp(f->name, "ultra") && strcmp(f->name, "check") && strcmp(f->name, "dies") && strcmp(f->name, "first")) { snprintf(unsupported, sizeof(unsupported), "on a chip with two dies (%s) only ultra, check, dies and first may run so far", chip); return -1; }
-   uint32_t n = 0; for (uint32_t i = 0; i < step_n; i++) { n += !steps[i].left_out && !steps[i].uncleared; }
-   if (!n) snprintf(unsupported, sizeof(unsupported), "%s", UNCLEARED); else ask_chip();
+   uint32_t n = 0, raw_n = 0, ext_n = 0;
+   for (uint32_t i = 0; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared) {
+      n++; if (steps[i].program->external) ext_n++; else raw_n++;
+   }
+   if (!n) snprintf(unsupported, sizeof(unsupported), "%s", UNCLEARED);
+   else if (raw_n) {
+      ask_chip();
+      if (*raw_unsupported && !ext_n) snprintf(unsupported, sizeof(unsupported), "%s", raw_unsupported);
+   }
    if (*unsupported) return -1; /* nothing will run, so nothing else matters */
    open_log(false);
    history(); if (f->needs && !has_passed("check")) DIE("run \"" NAME " check\" first; it has not opened the way in this folder since the Mac was started");
    if (f->needs && !has_passed(f->needs)) DIE("run \"" NAME " %s\" first; it has not passed in this folder since the Mac was started", f->needs);
    if (info.num_dies == 2 && !strcmp(f->name, "first") && !has_passed("dies")) DIE("run \"" NAME " dies --two-dies\" first; it has not passed in this folder since the Mac was started");
-   bool renders = false; for (uint32_t i = 0; i < step_n; i++) renders |= !steps[i].left_out && strstr(steps[i].program->name, "render");
+   bool renders = false; for (uint32_t i = 0; i < step_n; i++) renders |= !steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external) && strstr(steps[i].program->name, "render");
    if (renders && raw_render_context(&info) && !has_passed("render-first") && !has_passed("second") && !f->small) /* the render context is ours only on paper */
       DIE("nobody has run our renders on this kind of chip yet. Run \"" NAME " render-first\" first, or add --no-render to leave the rendering out; \"render-first\" has not passed in this folder since the Mac was started");
    const char *p = power_wait(BATTERY_START, "start"); if (p) DIE("%s", p);
@@ -959,7 +1049,7 @@ main(int argc, char **argv)
       struct step *p = &steps[i]; if (p->done) p->left_out = true; else if (!p->status) continue;
       else if (!strcmp(p->status, "start") || !strcmp(p->status, "gpu_error") || !strcmp(p->status, "refused")) { p->left_out = true; printf("Not repeating \"%s\": it %s last time. To repeat it, add  --only \"%s\"\n", p->name, !strcmp(p->status, "start") ? "was cut off, perhaps by a crash" : !strcmp(p->status, "refused") ? "did not support this chip" : "upset the GPU", p->name); }
    }
-   chosen = 0; for (uint32_t i = 0; i < step_n; i++) { chosen += !steps[i].left_out; traces |= !steps[i].left_out && steps[i].program->traced; } if (!chosen) { printf("Nothing left to do in %s.\n", resume ? resume : "this plan"); return 0; }
+   chosen = 0; for (uint32_t i = 0; i < step_n; i++) { chosen += !steps[i].left_out; traces |= !steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external) && steps[i].program->traced; } if (!chosen) { printf("Nothing left to do in %s.\n", resume ? resume : "this plan"); return 0; }
 
    bool mains; int battery; power(&mains, &battery);
    bool loads = false; for (uint32_t i = 0; i < step_n; i++) loads |= !steps[i].left_out && (strstr(steps[i].command, "+load") || strstr(steps[i].command, " busy"));
@@ -1007,13 +1097,14 @@ main(int argc, char **argv)
    uint32_t n = 0, good = 0, bad = 0, refused = 0; bool broke = false; char why_end[200] = ""; putchar('\n');
    for (uint32_t i = 0; i < step_n && !stop; i++) {
       struct step *p = &steps[i]; if (p->left_out) continue;
-      const char *skip = p->uncleared ? UNCLEARED : NULL;
+      const char *raw_skip = *raw_unsupported && !p->program->external ? raw_unsupported : NULL;
+      const char *skip = p->uncleared ? UNCLEARED : raw_skip;
 #ifdef FLEET
       const char *power_now = power_wait(BATTERY_GO_ON, "go on"); if (stop) break; if (kernel_error && !after) { broke = true; break; } if (power_now) { snprintf(why_end, sizeof(why_end), "%s", power_now); break; }
       if (!skip) skip = at() + p->seconds > run_end ? "no time left" : written > FILE_MAX ? "the results file is full" : NULL;
 #endif
-      const double rest = left(i); const struct step *failed = gate(i); const bool cannot = p->uncleared || (!skip && failed && !strcmp(failed->status, "refused")); FMT(200, why, "%s%s", skip ? skip : failed ? failed->command : memory_mb() < step_mb(p) + SPARE_MB ? "too little free memory" : "", !skip && failed ? cannot ? " is not supported on this chip" : " did not pass" : ""); printf("[%2u/%u, %s%.0f min left] %s (%s) ... ", ++n, chosen, FLEET_ ? "at most " : "", ceil(rest / 60), *p->about ? p->about : "step", p->command); fflush(stdout);
-      if (*why) { struct text t = {0}; add(&t, "{\"collect\":\"step\",\"step\":\"%s\",\"status\":\"%s\",\"at\":%.1f,\"why\":\"%s\"}", p->name, cannot ? "refused" : "skipped", at(), why); row(t.s, t.n); free(t.s); p->status = cannot ? "refused" : "skipped"; printf("%s: %s\n", cannot ? "not supported" : "skipped", why); refused += cannot; continue; }
+      const double rest = left(i); const struct step *failed = gate(i); const bool cannot = p->uncleared || raw_skip != NULL || (!skip && failed && !strcmp(failed->status, "refused")); FMT(320, why, "%s%s", skip ? skip : failed ? failed->command : memory_mb() < step_mb(p) + SPARE_MB ? "too little free memory" : "", !skip && failed ? cannot ? " is not supported on this chip" : " did not pass" : ""); printf("[%2u/%u, %s%.0f min left] %s (%s) ... ", ++n, chosen, FLEET_ ? "at most " : "", ceil(rest / 60), *p->about ? p->about : "step", p->command); fflush(stdout);
+      if (*why) { struct text t = {0}; add(&t, "{\"collect\":\"step\",\"step\":\"%s\",\"status\":\"%s\",\"at\":%.1f,\"why\":", p->name, cannot ? "refused" : "skipped", at()); add_string(&t, why); add(&t, "}"); row(t.s, t.n); free(t.s); p->status = cannot ? "refused" : "skipped"; printf("%s: %s\n", cannot ? "not supported" : "skipped", why); refused += cannot; continue; }
       struct run r = {0}; const double t0 = at(); p->status = run_step(p, &r); p->done = !strcmp(p->status, "done"); good += p->done; refused += !strcmp(p->status, "refused"); const bool wrong = !p->done && strcmp(p->status, "refused") && strcmp(p->status, "skipped") && !r.stopped; bad += wrong;
       if (p->done) printf("ok, %u result%s, %.0f s\n", r.rows, r.rows == 1 ? "" : "s", at() - t0); else printf("%s: %s\n", !strcmp(p->status, "refused") ? "not supported on this chip" : !strcmp(p->status, "gpu_error") ? "GPU ERROR" : p->status, r.last);
       if (!strcmp(p->status, "gpu_error") && !after) { broke = true; break; }
