@@ -78,11 +78,12 @@ SH
    fresh
    FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill and vk_tex run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "0 done done done 1 1"
    fresh
-   plan 'raw_cases 5 # 1s [any] empty\nmeasure verify # 2s [any] verify\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
-   FAKE_GPU="15G 100 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "G15G (M3) refuses raw steps but runs vk_spill and vk_tex" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "5 refused refused done done end partial false 1 1"
-   has "   and records G15G refusal reason" "the extra waiting that this chip needs in shaders" ./*.jsonl
+   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
+   FAKE_GPU="15G 100 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "G15G (M3) runs raw steps plus vk_spill and vk_tex" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "0 done done done end pass false 1 1"
    fresh
-   FAKE_REFUSE=1 FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "FAKE_REFUSE with Vulkan steps falls back to Vulkan probes" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl)" "5 refused refused done done end partial false 1"; }
+   plan 'raw_cases 5 # 1s [any] empty\nmeasure verify # 2s [any] verify\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\n'
+   FAKE_REFUSE=1 FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "FAKE_REFUSE with Vulkan steps falls back to Vulkan probes" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl)" "5 refused refused done done end partial false 1 1"
+   has "   and records refusal reason" "HAL400: this command format is not done" ./*.jsonl; }
 
 probe_fans() { export FAKE_ROOT=1; plan 'fake ok\n'; $k check --yes > screen; is "check never touches fans" "$(fan)$(grep -ho '"fans":[a-z]*' ./*check*.jsonl)" '0"fans":false'
    fresh; plan 'fake slow 2\n'; $K --yes > screen & wait_for '[ "$(fan)" = 5900 ]'; echo "ok    all runs fans at full speed"; wait; is "   and restores them" "$((10#$(fan)))" 0
@@ -117,10 +118,21 @@ probe_paper() { local c g
    sed -n 's/ *#.*//; s/:[0-9]*\/[0-9]*//; /^[a-z]/p' "$here/collect/plans/all.txt" > all
    { grep '^litmus ' all; grep '^test_render' all; grep '^litmus_render' all; } | awk '{ k = $1 " " $2; if ($1 == "test_render") k = $0; if ($1 == "litmus_render") k = k $4 } !seen[k]++' > steps
    n_=$(wc -l < steps)
-   for c in "g13g g13s g13c" "g14g g14s g14c" "g15s g15c g16g" "g16s g16c g17p" "g17p-new g17g" "g17s g17c" "g13d g14d" "g17d g15d"; do ( for g in $c; do paper_chip $g > $g.said; done ) & done; wait
+   for c in "g13g g13s g13c" "g14g g14s g14c" "g15g g15g-8c g15g-old" "g15s g15c g16g" "g16s g16c g17p" "g17p-new g17g" "g17s g17c" "g13d g14d" "g17d g15d"; do ( for g in $c; do paper_chip $g > $g.said; done ) & done; wait
    is "g15d: refuses all" "$(cat g15d.said)" "0 $n_ "
-   for g in g13d g14d g17d g13g g13s g13c g14g g14s g14c g15s g15c g16g g16s g16c g17p g17p-new g17g g17s g17c; do
+   is "g15g-old: refuses all without spill launch" "$(cat g15g-old.said)" "0 $n_ "
+   for g in g13d g14d g17d g13g g13s g13c g14g g14s g14c g15g g15g-8c g15s g15c g16g g16s g16c g17p g17p-new g17g g17s g17c; do
       is "$g: all $n_ ordering/render kinds on paper" "$(cat $g.said)" "$([ "${g#g15}" = "$g" ] && echo "$n_ 0 " || echo "6 $((n_ - 6)) ")"
+   done
+   for g in g15g g15g-8c; do
+      local rc_ok=0 rc_ref=0 rc_bad=
+      for i in 5 0 1 2 3; do RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_raw_cases" $i > $g.rc.o 2> $g.rc.e && grep -q '^PACKET' $g.rc.o && ! grep -q 'would refuse' $g.rc.e && rc_ok=$((rc_ok + 1)) || rc_bad+="$i "; done
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_raw_cases" 4 > $g.rc4.o 2> $g.rc4.e; [ $? -eq 3 ] && rc_ref=1
+      is "$g: raw_cases 5,0,1,2,3 pass and 4 (indirect) refuses" "$rc_ok $rc_ref $rc_bad" "5 1 "
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 60 "$t/paper_peaks" verify clock best core size bandwidth starts spread > $g.pk.o 2> $g.pk.e
+      is "$g: all peaks steps pass on paper" "$? $(($(grep -c '^PACKET' $g.pk.o) > 0)) $(grep -c 'would refuse' $g.pk.e)" "0 1 0"
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 60 "$t/paper_measure" round launch alu memory owner occupancy placement lanes footprint reach deal pile core crowd flight beside > $g.ms.o 2> $g.ms.e
+      is "$g: all measure steps pass on paper" "$? $(($(grep -c '^PACKET' $g.ms.o) > 0)) $(grep -c 'would refuse' $g.ms.e)" "0 1 0"
    done
    for c in "litmus C1:1/100" "litmus_render R8curestores 0.05 128 1"; do
       RAW_DRY=g16s RAW_DRY_KIT=1 "$t/paper_${c%% *}" ${c#* } > o 2> e

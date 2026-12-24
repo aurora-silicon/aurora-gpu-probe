@@ -35,7 +35,8 @@ enum { K32 = 32768, K48 = 49152, K64 = 65536, K128 = 131072 };
 static const struct chip { const char *name; uint32_t gen; char variant; uint32_t hal, tier, dies, clusters, cores, tile; uint64_t feat; } chips[] = {
    {"g13g", 13, 'G', 100, CLASSIC, 1, 1, 8, K32, LIST}, {"g13s", 13, 'S', 100, CLASSIC, 1, 2, 8, K32, LIST}, {"g13c", 13, 'C', 100, CLASSIC, 1, 4, 8, K32, LIST}, {"g13d", 13, 'D', 100, CLASSIC, 2, 8, 8, K32, LIST},
    {"g14g", 14, 'G', 100, CLASSIC, 1, 1, 10, K32, LIST}, {"g14s", 14, 'S', 100, CLASSIC, 1, 2, 10, K32, LIST}, {"g14c", 14, 'C', 100, CLASSIC, 1, 4, 10, K32, LIST}, {"g14d", 14, 'D', 100, CLASSIC, 2, 8, 10, K32, LIST},
-   {"g15g", 15, 'G', 100, CLASSIC, 1, 1, 10, K32, LIST | SPILL}, {"g15s", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST | SPILL}, {"g15s-old", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST},
+   {"g15g", 15, 'G', 100, CLASSIC, 1, 1, 10, K32, LIST | SPILL}, {"g15g-8c", 15, 'G', 100, CLASSIC, 1, 1, 8, K32, LIST | SPILL}, {"g15g-old", 15, 'G', 100, CLASSIC, 1, 1, 10, K32, LIST},
+   {"g15s", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST | SPILL}, {"g15s-old", 15, 'S', 100, CLASSIC, 1, 2, 10, K48, LIST},
    {"g15c", 15, 'C', 100, CLASSIC, 1, 4, 10, K32, LIST | SPILL}, {"g15d", 15, 'D', 100, CLASSIC, 2, 8, 10, K32, LIST | SPILL},
    {"g16g", 16, 'G', 200, CLASSIC, 1, 1, 10, K48, LIST}, {"g16s", 16, 'S', 200, NEW2, 1, 2, 10, K48, 0}, {"g16c", 16, 'C', 200, NEW2, 1, 4, 10, K48, 0},
    {"g17p", 17, 'P', 200, NEW2, 1, 1, 6, K48, DRM_AURORA_FEAT_COMPUTE_ATTACHMENTS}, {"g17p-5c", 17, 'P', 200, NEW2, 1, 1, 5, K48, DRM_AURORA_FEAT_COMPUTE_ATTACHMENTS}, {"g17p-new", 17, 'P', 200, NEW3, 1, 1, 6, K48, SIZES | EARLY},
@@ -93,6 +94,7 @@ info(struct drm_aurora_device_info *i)
    *i = (struct drm_aurora_device_info){.size = sizeof(*i), .gpu_generation = chip->gen, .gpu_variant = chip->variant, .hal_generation = chip->hal, .sched_tier = chip->tier, .num_dies = chip->dies, .num_clusters_total = chip->clusters,
       .num_cores_per_cluster = chip->cores, .num_cores_total = chip->clusters * chip->cores, .vm_page_size = RAW_PAGE, .max_tile_buffer_bytes = chip->tile, .vm_start = 0x4000, .vm_end = VM_END, .timestamp_freq_hz = 1000000000,
       .feat_compat = chip->feat | DRM_AURORA_FEAT_COMPUTE_NO_QUERY_ACCESS | DRM_AURORA_FEAT_VM_STATUS_ERROR | DRM_AURORA_FEAT_COMPUTE_RENDER_PRIOR};
+   for (uint32_t c = 0; c < chip->clusters; c++) i->core_masks[c] = (1ull << chip->cores) - 1;
    return 0;
 }
 
