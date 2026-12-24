@@ -66,6 +66,12 @@ elif [ "$suite" = occ ]; then
 elif [ "$suite" = gfx ]; then
    printf '{"test":"fs_alu","chip":"%s","us_med":75.0}\n' "$chip"
    printf '{"test":"mrt_bw","chip":"%s","us_med":120.0}\n' "$chip"
+elif [ "$suite" = rt ]; then
+   printf '{"test":"rt_trav_coh","chip":"%s","us_med":180.0}\n' "$chip"
+   printf '{"test":"rt_scs","chip":"%s","us_med":190.0}\n' "$chip"
+elif [ "$suite" = render_micro ]; then
+   printf '{"test":"rm_hsr","chip":"%s","us_med":85.0}\n' "$chip"
+   printf '{"test":"rm_tiler_bin","chip":"%s","us_med":140.0}\n' "$chip"
 else
    printf '{"test":"spill","chip":"%s","us_med":10.0}\n' "$chip"
 fi
@@ -73,25 +79,25 @@ SH
    chmod +x fake-spill
    put sys/class/drm/renderD128/device/devfreq/gpu/available_frequencies '502000000 1735000000'
    put sys/class/drm/renderD128/device/agx_stats $'busy_ns 100\npstate 1\nachieved_frequency_hz 0'
-   plan 'fake slow 1 # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\n'
-   FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill, vk_tex, vk_occ and vk_gfx run helper and record JSONL rows" "$? $(states ./*.jsonl)$(grep -c '"test":"spill","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"tex_rate","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"occ_alu","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"fs_alu","chip":"t8103"' ./*.jsonl)" "0 done done done done done 1 1 1 1"
+   plan 'fake slow 1 # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\nvk_rt # 10s [any] [opt] rt\nvk_render_micro # 10s [any] [opt] rm\n'
+   FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill, vk_tex, vk_occ, vk_gfx, vk_rt and vk_render_micro run helper and record JSONL rows" "$? $(states ./*.jsonl)$(grep -c '"test":"spill","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"tex_rate","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"occ_alu","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"fs_alu","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"rt_trav_coh","chip":"t8103"' ./*.jsonl) $(grep -c '"test":"rm_hsr","chip":"t8103"' ./*.jsonl)" "0 done done done done done done done 1 1 1 1 1 1"
    has "info records vulkan_driver and mesa_version" '"vulkan_driver":"Borealis","mesa_version":"Mesa 26.1.0-devel (git-0123456789)"' ./*.jsonl
    has "info records devfreq clocks_mhz fallback with state 0" '"clocks_mhz":\[0,502,1735\]' ./*.jsonl
    has "devfreq pstate 1 maps to 502 MHz" '"clock":{"mhz_min":502,"mhz_median":502,"mhz_max":502,' ./*.jsonl
    put sys/class/drm/renderD128/device/agx_stats 'busy_ns 100'
    fresh
    printf '#!/bin/sh\necho "no Vulkan" >&2; exit 3\n' > fake-spill-refuse; chmod +x fake-spill-refuse
-   FAKE_SPILL=$PWD/fake-spill-refuse $k --yes > screen; is "vk_* exit 3 mark refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused refused refused end partial false"
+   FAKE_SPILL=$PWD/fake-spill-refuse $k --yes > screen; is "vk_* exit 3 mark refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused refused refused refused refused end partial false"
    fresh
-   FAKE_SPILL=/nonexistent/aurora-gpu-spill $k --yes > screen; is "missing helper marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused refused refused end partial false"
+   FAKE_SPILL=/nonexistent/aurora-gpu-spill $k --yes > screen; is "missing helper marks refused without failing" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused refused refused refused refused end partial false"
    fresh
-   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_spill, vk_tex, vk_occ and vk_gfx run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl)" "0 done done done done done 1 1 1 1"
+   FAKE_GPU="18G 400 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "vk_* run on M6 ([any])" "$? $(states ./*.jsonl)$(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl) $(grep -c '"test":"rt_trav_coh"' ./*.jsonl) $(grep -c '"test":"rm_hsr"' ./*.jsonl)" "0 done done done done done done done 1 1 1 1 1 1"
    fresh
-   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\n'
-   FAKE_GPU="15G 100 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "G15G (M3) runs raw steps plus all four Vulkan suites" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl)" "0 done done done done done end pass false 1 1 1 1"
+   plan 'fake ok # 1s [any] ok\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\nvk_rt # 10s [any] [opt] rt\nvk_render_micro # 10s [any] [opt] rm\n'
+   FAKE_GPU="15G 100 1" FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "G15G (M3) runs raw steps plus all six Vulkan suites" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl) $(grep -c '"test":"rt_trav_coh"' ./*.jsonl) $(grep -c '"test":"rm_hsr"' ./*.jsonl)" "0 done done done done done done done end pass false 1 1 1 1 1 1"
    fresh
-   plan 'raw_cases 5 # 1s [any] empty\nmeasure verify # 2s [any] verify\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\n'
-   FAKE_REFUSE=1 FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "FAKE_REFUSE with Vulkan steps falls back to Vulkan probes" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl)" "5 refused refused done done done done end partial false 1 1 1 1"
+   plan 'raw_cases 5 # 1s [any] empty\nmeasure verify # 2s [any] verify\nvk_spill # 10s [any] [opt] spill\nvk_tex # 10s [any] [opt] tex\nvk_occ # 10s [any] [opt] occ\nvk_gfx # 10s [any] [opt] gfx\nvk_rt # 10s [any] [opt] rt\nvk_render_micro # 10s [any] [opt] rm\n'
+   FAKE_REFUSE=1 FAKE_SPILL=$PWD/fake-spill $k --yes > screen; is "FAKE_REFUSE with Vulkan steps falls back to Vulkan probes" "$? $(states ./*.jsonl)$(verdict ./*.jsonl) $(grep -c '"test":"spill"' ./*.jsonl) $(grep -c '"test":"tex_rate"' ./*.jsonl) $(grep -c '"test":"occ_alu"' ./*.jsonl) $(grep -c '"test":"fs_alu"' ./*.jsonl) $(grep -c '"test":"rt_trav_coh"' ./*.jsonl) $(grep -c '"test":"rm_hsr"' ./*.jsonl)" "5 refused refused done done done done done done end partial false 1 1 1 1 1 1"
    has "   and records refusal reason" "HAL400: this command format is not done" ./*.jsonl; }
 
 probe_fans() { export FAKE_ROOT=1; plan 'fake ok\n'; $k check --yes > screen; is "check never touches fans" "$(fan)$(grep -ho '"fans":[a-z]*' ./*check*.jsonl)" '0"fans":false'
@@ -113,11 +119,11 @@ probe_plans() { unset FAKE_PLAN; local p; for p in all ultra check first second 
    is "default --list matches all" "$($k --list)" "$(cat all.list)"
    is "--two-dies --list matches ultra" "$($k --two-dies --list)" "$(cat ultra.list)"
    is "no hang-prone packets in any plan" "$(cat "$here"/collect/plans/*.txt | sed 's/ *#.*//' | grep -E '^(litmus (C[18]([:+]|$)|BARRIERONLY)|litmus_render (R2|R8curestores|R8second))|may-hang|vary|depth|arith|owner$' | grep -vx 'measure owner')" ""
-   is "all includes vk_spill, vk_tex, vk_occ and vk_gfx" "$(grep -c '^vk_spill' all.list) $(grep -c '^vk_tex' all.list) $(grep -c '^vk_occ' all.list) $(grep -c '^vk_gfx' all.list)" "1 1 1 1"
-   is "ultra includes vk_spill, vk_tex, vk_occ and no rendering" "$(grep -c '^vk_spill' ultra.list) $(grep -c '^vk_tex' ultra.list) $(grep -c '^vk_occ' ultra.list) $(grep -c '^vk_gfx' ultra.list) $(grep -c render ultra.list)" "1 1 1 0 0"
-   is "all --no-render removes all render steps including vk_gfx" "$($k --list --no-render | grep -cE 'render|^vk_gfx')" 0
+   is "all includes vk_spill, vk_tex, vk_occ, vk_gfx, vk_rt and vk_render_micro" "$(grep -c '^vk_spill' all.list) $(grep -c '^vk_tex' all.list) $(grep -c '^vk_occ' all.list) $(grep -c '^vk_gfx' all.list) $(grep -c '^vk_rt' all.list) $(grep -c '^vk_render_micro' all.list)" "1 1 1 1 1 1"
+   is "ultra includes vk_spill, vk_tex, vk_occ, vk_rt and no rendering" "$(grep -c '^vk_spill' ultra.list) $(grep -c '^vk_tex' ultra.list) $(grep -c '^vk_occ' ultra.list) $(grep -c '^vk_rt' ultra.list) $(grep -c '^vk_gfx' ultra.list) $(grep -c render ultra.list)" "1 1 1 1 0 0"
+   is "all --no-render removes all render steps including vk_gfx and vk_render_micro" "$($k --list --no-render | grep -cE 'render|^vk_gfx')" 0
    is "M6 HAL400 enables safe compute measure/peaks ([any]) and skips weak-barrier/render/litmus" \
-      "$(grep -c '\[any\]' "$here/collect/plans/all.txt") $(grep -E '^(measure (round|deal|pile|flight|beside)|test_render|measure_render|peaks_render|litmus)' "$here/collect/plans/all.txt" | grep -c '\[any\]')" "30 0"; }
+      "$(grep -c '\[any\]' "$here/collect/plans/all.txt") $(grep -E '^(measure (round|deal|pile|flight|beside)|test_render|measure_render|peaks_render|litmus)' "$here/collect/plans/all.txt" | grep -c '\[any\]')" "32 0"; }
 
 paper_chip() { local g=$1 line p a n=0 no=0 bad=; while read -r line; do read -ra a <<< "$line"; p=${a[0]}; a=("${a[@]:1}")
       case $p in litmus) a[0]=${a[0]%%[:+]*}:1/100;; litmus_render) a=("${a[0]}" 0.05 "${a[2]}" "${a[3]}");; esac

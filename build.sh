@@ -44,7 +44,7 @@ mkdir "$t/super"
 compile $([ "$test" = test ] && echo -DTEST) -DFLEET -DBUILT="\"$built\"" -Wa,-Icollect -c -o "$t/super/aurora-gpu-probe.o" collect/gpu_collect.c &
 
 # Build Vulkan register-spill helper (uses dlopen("libvulkan.so.1"), no Vulkan SDK needed).
-"$CC" -std=gnu17 -O2 -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Ihw/vk -o "$t/aurora-gpu-spill" hw/vk/spill.c -ldl &
+"$CC" -std=gnu17 -O2 -s -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Ihw/vk -o "$t/aurora-gpu-spill" hw/vk/spill.c -ldl -lm &
 
 failed=0
 for j in $(jobs -p); do wait "$j" || failed=1; done
