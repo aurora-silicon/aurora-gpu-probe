@@ -1,0 +1,28 @@
+# gpu-fleet more: timings for the simulator. Optional; settles no ordering rule. The seconds are the longest of an M1, an M4 and an M5 Max.
+# [any] as in check.txt.
+measure verify                 # 2s [any] arithmetic, memory and register probes against the CPU's answer
+measure round                  # 4s barriers
+measure launch                 # 66s starting work
+measure alu                    # 18s arithmetic
+measure memory                 # 32s memory speed and delay
+measure owner                  # 38s memory that the CPU has just written
+measure occupancy              # 47s threads in flight
+measure placement              # 2s which core gets what
+measure lanes                  # 83s incomplete groups of threads
+measure footprint              # 14s streaming by size
+measure reach                  # 11s random reads by range
+measure deal                   # 3s how evenly work is dealt
+measure pile                   # 6s the same on a busy chip
+measure core                   # 35s one core filling up
+measure crowd                  # 28s from few threads to many
+measure flight                 # 15s launches at once
+measure beside                 # 97s two launches side by side
+
+peaks verify                   # 2s [any] checking the peak probes
+peaks clock                    # 8s how long one thread waits for each kind of instruction
+peaks best                     # 33s peak arithmetic
+peaks core                     # 25s peak arithmetic, one core filling up
+peaks size                     # 8s peak arithmetic by size of a launch
+peaks bandwidth                # 22s peak memory speed
+peaks starts                   # 3s peak rate of starting work
+peaks spread                   # 4s where workgroups go

@@ -1,0 +1,13 @@
+# gpu-fleet check: does the GPU compute what it should? Smallest work first. No timings, no ordering, no rendering. A step that fails ends it.
+# [any]: sends only strong barriers, so it also runs on the M6. Every other step is left out there: its weak and strong barrier are the same
+#        word, and a test of the weak one would look good without having tested it.
+# [opt]: a chip may refuse this step and still open the way to "order" and "more".
+# Not "smoke": its packet holds no launch, and such packets never finish on some chips.
+# It ran on an M1, a base M4 and an M5 Max on 2026-12-22, all seven steps, without a GPU error.
+raw_cases 5                    # 1s [any] an empty shader
+raw_cases 0                    # 1s [any] one launch of 64 threads
+raw_cases 1                    # 1s [any] one launch in three dimensions
+raw_cases 2                    # 1s [any] one launch with workgroup memory
+raw_cases 3                    # 1s [any] two launches and a barrier
+raw_cases 4                    # 1s [any] [opt] one launch that reads its size from memory (an M3 or M6 cannot do this)
+measure verify                 # 2s [any] arithmetic, memory and register probes against the CPU's answer

@@ -1,0 +1,57 @@
+# gpu-fleet second: the same with rendering, only after "first" has passed. It ends after 6 minutes at the latest and takes 2 to 3.
+# The seconds are the longest of an M1, an M4 and an M5 Max.
+# The first three steps are the plan "render-first", the smallest renders first, for the M4 Pro, the M4 Max and the A18 Pro, whose render packets nobody has sent yet.
+# They stand here for every chip, because they take a second. A step that fails ends the plan.
+#
+# Renders that wait for work of another queue: in R6 (the rows "on another queue") and in R8other (vertex and fragment shaders as readers). In R9 and R10 only compute waits like that.
+# Such a render has hung a base M4 whose kernel left the wait to the GPU's firmware: drm/aurora from 014445d13a08 until 93043bd84828 took it back, both of 2026-12-20. Before and since then the kernel waits on
+# the CPU there, and so it did in all our runs on an M4. The program cannot tell all of those kernels from the others (../DESIGN.md). On the M4 Max and the M5 Max the firmware does wait; the M5 Max ran these steps.
+# Not here, on purpose: tiler memory overflow (it stops an M1's GPU until a restart), depth targets (they hung an M5 Max twice), many small renders queued up at once (they starved an M5 Max's
+# queue), packets with only a barrier. R8curekit is R8curestores without those packets and without readers on another queue; C7render lost its one case with such a packet.
+# On an M1, an M4 and an M5 Max all but R8curekit ran in "render-first", "order" and "witness" without a GPU error. The whole plan ran on the M4 (2.2 minutes) on 2026-12-22, and without C7render on the M1 (2.1) and the M5 Max (2.0).
+# C7render ran in "order" on all three, twice four runs each on 2026-12-22, without a GPU error: 3 s a run, one render and four small packets at a time. It settles HOST_NEED on an M1; on the M4 and the M5 Max its control never fails.
+test_render 1 1                        # 1s one small target is cleared, nothing is drawn
+test_render 2 2                        # 1s one triangle over that target
+test_render                            # 1s all cases: many triangles, two passes, other formats, a larger target
+litmus_render R6 2.5 256 1 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 2 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 3 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 4 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 5 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 6 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 7 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R6 2.5 256 8 busy        # 4s a render reads what compute wrote, on its queue and on another
+litmus_render R4 2.5 256 1             # 4s compute after a render
+litmus_render R4 2.5 256 2             # 4s compute after a render
+litmus_render R4 2.5 256 3             # 4s compute after a render
+litmus_render R4 2.5 256 4             # 4s compute after a render
+litmus_render R5 2.5 256 1             # 4s reading what a render stored
+litmus_render R5 2.5 256 2             # 4s reading what a render stored
+litmus_render R5 2.5 256 3             # 4s reading what a render stored
+litmus_render R5 2.5 256 4             # 4s reading what a render stored
+litmus_render R9 2.5 256 1 busy        # 4s compute reads what a render stored, on its queue and on another
+litmus_render R9 2.5 256 2 busy        # 4s compute reads what a render stored, on its queue and on another
+litmus_render R9 2.5 256 3 busy        # 4s compute reads what a render stored, on its queue and on another
+litmus_render R9 2.5 256 4 busy        # 4s compute reads what a render stored, on its queue and on another
+litmus_render C7render 2.5 256 1      # 4s the CPU reads what compute wrote while a render runs
+litmus_render C7render 2.5 256 2      # 4s the CPU reads what compute wrote while a render runs
+litmus_render C7render 2.5 256 3      # 4s the CPU reads what compute wrote while a render runs
+litmus_render C7render 2.5 256 4      # 4s the CPU reads what compute wrote while a render runs
+litmus_render R10 2.5 64 1 busy        # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 256 2 busy       # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 64 3 busy        # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 256 4 busy       # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 64 5 busy        # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 256 6 busy       # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 64 7 busy        # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 256 8 busy       # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 64 9 busy        # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R10 2.5 256 10 busy      # 4s vertex work, fragments and compute read what fragment shaders stored
+litmus_render R8other 2.5 128 1 busy   # 4s how far the end of a render reaches, for another queue
+litmus_render R8other 2.5 128 2 busy   # 4s how far the end of a render reaches, for another queue
+litmus_render R8other 2.5 128 3 busy   # 4s how far the end of a render reaches, for another queue
+litmus_render R8other 2.5 128 4 busy   # 4s how far the end of a render reaches, for another queue
+litmus_render R8curekit 2.5 128 1      # 4s the CPU waits, then a second address is read
+litmus_render R8curekit 2.5 128 2      # 4s the CPU waits, then a second address is read
+litmus_render R8curekit 2.5 128 3      # 4s the CPU waits, then a second address is read
+litmus_render R8curekit 2.5 128 4      # 4s the CPU waits, then a second address is read

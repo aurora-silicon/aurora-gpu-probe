@@ -1,0 +1,44 @@
+#version 450
+// Controlled register-pressure & spill microbenchmark for Borealis AGX3/AGX2.
+// LIVE_N controls how many float32 values stay live across the inner compute
+// loop (unrolled by Borealis at LIVE_N=8,24,80,96; kept as 4 loops at 48,64,112,128)
+// so Borealis sweeps from 1024 threads (0 spills) into real scratch spills/fills.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) readonly buffer InBuf { float src[]; };
+layout(set = 0, binding = 1) writeonly buffer OutBuf { float dst[]; };
+layout(push_constant) uniform PC { uint w; uint h; uint rounds; uint mask; } pc;
+
+#ifndef LIVE_N
+#define LIVE_N 16
+#endif
+
+void main() {
+    uvec2 gid = gl_GlobalInvocationID.xy;
+    if (gid.x >= pc.w || gid.y >= pc.h) return;
+    uint tid = gid.y * pc.w + gid.x;
+    uint base = tid & pc.mask;
+
+    // Load LIVE_N distinct values that must remain live until after the loop.
+    float live[LIVE_N];
+    for (int i = 0; i < LIVE_N; i++) {
+        live[i] = src[(base + uint(i) * 17u) & pc.mask] + float(i) * 0.001;
+    }
+
+    // Inner loop touches all LIVE_N values so the compiler cannot sink or remat them.
+    float a0 = live[0], a1 = live[1], a2 = live[2], a3 = live[3];
+    for (uint r = 0u; r < pc.rounds; r++) {
+        float k = float(r) * 0.0001 + 1.00001;
+        for (int i = 0; i < LIVE_N; i++) {
+            float v = live[i];
+            a0 = fma(a0, k, v * 0.13);
+            a1 = fma(a1, 0.9999, v * -0.11 + a0 * 0.01);
+            a2 = fma(a2, k, v * 0.07 - a1 * 0.01);
+            a3 = fma(a3, 0.9998, v * 0.05 + a2 * 0.01);
+            live[i] = fma(v, 0.9997, (a0 - a1 + a2 - a3) * 0.0001);
+        }
+    }
+
+    float sum = a0 + a1 + a2 + a3;
+    for (int i = 0; i < LIVE_N; i++) sum += live[i];
+    dst[tid & pc.mask] = sum;
+}

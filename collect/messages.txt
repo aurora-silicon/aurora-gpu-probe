@@ -1,0 +1,46 @@
+# What the GPU driver says, for test.sh. "bad": work was lost, or the GPU failed or was reset; no test may run after it. "ok": it says so on a healthy Mac.
+bad Aurora GPU firmware crashed; aborting in-flight fences
+bad GPU firmware (27.2) left no readable crash log
+bad PPL handshake timed out (asc_ctl=0x1 asc_st=0x2)
+bad Firmware did not retire its opening records
+bad fw event tag=7 w=[0x1 0x2 0x3 0x4]
+bad fw event 7 w=[0x1 0x2 0x3 0x4]
+bad fw event fault_info=0x1 fault_addr=0x2
+bad channel error engine=1 queue=0x10 stamp=0x20: ack posted
+bad G17P recovery gen 1 table: 3 records
+bad G17P queue 3 (asid 4): 2 compute commands a GPU restart dropped unexecuted
+bad G17P queue 3 (asid 4) closed for its open client at reset 1: its VM failed as its own
+bad kick timeout site=2 qid=3 asid=4 in_flight=1 wait_ms=5000 healthy=true rgen=0
+bad quarantining SKSM compute qid=3 asid=4 drained=false submitted=2 prod=2 done=1
+bad recovery gen=1 blamed_qid=3 asid=4 unit=0x5 read L2 rsn=1 va=0x1000
+bad M5 recovery gen 2: firmware blamed queue 5; no culprit: none
+bad M5 recovery record gen=1 reason=2 slots_walked=3 slot_word=0x1 detail=0x0 slot_mask=0x1
+bad M5 GPU recovery gen=2 (reset=1) resumed
+bad M5 GPU recovery timed out waiting for phase 3 (phase=1)
+bad ContextKill of the timed-out compute context of QID 3 (cookie 0x10): Ok
+bad M5 GPU (1, 2) compute command has no completion-stamp progress for 2000 ms (asid 4, 1 in flight); execution may still be active
+bad watchdog gave up on a compute command of asid 4 (QID 3): at the head 2000 ms, allowance 2000 ms
+bad GPU work of a client failed (ETIMEDOUT, asid 4, 1 commands in flight); the client sees a lost device
+bad fail-stop (EIO); GPU unusable until reboot
+bad unexpected firmware event
+bad could not deliver the wedged uevent (ENOMEM)
+bad Tier 3 stall >5000ms: in_flight=c:1,r:0
+bad Tier 3 ChannelError: err=3 pipe=2 slot=1 val=0x10
+bad Tier 3 fw event: Fault phase=0 rec=0
+bad Tier 3 recovery exceeded 3 consecutive rounds; marking unhealthy
+bad Tier 3 recovery phase 3 timeout (phase=1 gen=2/3); marking unhealthy
+bad Tier 3 recovery gen=3 answered in 12 ms
+bad Stage A S2R warm restart gen=2 failed (EIO): pinned closed
+bad RTKit: co-processor has crashed
+ok Aurora GPU probe [5/5]: M4 ready (tier=1, hal=200, asids=1..=63, firmware profile 27.2.0, DT apple,firmware-version 27.2.0)
+ok Aurora GPU: DT operating points not filled, board j313's tables
+ok UAT PublishedRoots adopted: root[0..2]=0x1 0x2 0x3 (fw_l2=0x4)
+ok Classic 27.2 p-state governed from S1 to S6 (396 to 1278 MHz), S1 until the first work
+ok M5 compute pool qid=3 asid=4 grown to 8 blocks at 0x1000
+ok watchdog renewed a compute command of asid 4 (QID 3): sharing (blocker asid 5); at the head 2000 ms, allowance 2000 ms
+ok ContextKill of a closed context (cookie 0x10) published after 3 ms held while other contexts' work ran
+ok Stage A S2R warm restart gen=2 complete (resumes=1)
+ok GPU telemetry sysfs unavailable: ENOENT
+ok default power table in use
+ok KICK -EINVAL: render target 9x9 need=0x1 avail=0x0 [timeout:4711]
+ok RTKit: syslog message: recovery fault timeout

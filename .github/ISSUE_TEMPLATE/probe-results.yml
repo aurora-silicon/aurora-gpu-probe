@@ -1,0 +1,55 @@
+name: Submit GPU Probe Results
+description: Upload a results file from aurora-gpu-probe to help calibrate the Apple Silicon GPU model.
+title: "[Results] <Mac / Chip>"
+labels: ["results"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for measuring your Mac!
+
+        First compress your `.jsonl` file (GitHub accepts `.gz` attachments):
+        ```bash
+        gzip -k aurora-gpu-probe-*.jsonl
+        ```
+        **Do not** attach the `.log` file.
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac & Chip
+      description: e.g. MacBook Pro 14" M2 Pro (19-core GPU), Mac Studio M4 Max (40-core GPU), MacBook Air M5
+      placeholder: MacBook Pro M4 Max (40-core GPU)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Verdict printed at the end
+      options:
+        - pass
+        - partial
+        - unsupported
+        - fail / GPU error
+        - freeze / reboot required
+        - stopped
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachment
+    attributes:
+      label: Results file (.jsonl.gz)
+      description: Drag and drop your `aurora-gpu-probe-*.jsonl.gz` file here.
+      placeholder: Drop aurora-gpu-probe-*.jsonl.gz here
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes (optional)
+      description: Distro, anything unusual during the run, or if the Mac froze/reset.
+    validations:
+      required: false

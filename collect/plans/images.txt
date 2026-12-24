@@ -1,0 +1,11 @@
+# gpu-fleet images: for an M1 Pro, M1 Max, M2 Pro or M2 Max. Does the CPU see what a compute shader stored through an image (tla/gpu, WORDS_REACH_IMAGE_STORES)?
+# On an M1 Pro the next render did not, whatever barrier followed, until the shader itself ended with a fence. Compute only.
+litmus C7image:1/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:2/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:3/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:4/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:5/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:6/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:7/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:8/9                     # 4s stores through an image, then a barrier, then the CPU reads
+litmus C7image:9/9                     # 4s stores through an image, then a barrier, then the CPU reads

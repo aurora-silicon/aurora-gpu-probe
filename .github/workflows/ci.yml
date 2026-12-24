@@ -1,0 +1,29 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc libc6-dev linux-libc-dev python3
+      - name: Run offline test suite
+        run: ./build.sh test
+
+  build-aarch64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y gcc libc6-dev linux-libc-dev
+      - name: Build native aarch64 binaries
+        run: ./build.sh
+      - name: Verify binaries exist
+        run: |
+          file out/aurora-gpu-probe out/aurora-gpu-spill
+          ./out/aurora-gpu-probe --list

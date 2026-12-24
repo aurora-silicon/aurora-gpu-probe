@@ -1,0 +1,5 @@
+# gpu-fleet reads: for an M4 Pro. Does the memory barrier publish the write of an earlier packet once the reader's packet has read it (tla/gpu, WORDS_REACH_READS)? On the M5 Max it does.
+# In the words of tla/gpu/gen: "1 Wx ; 1+ Rx m Ax", and as the control "1 Wx ; 1+ m Ax". Compute only.
+litmus C1read:1/3                      # 11s write, then in the next packet read, barrier, read through a second address
+litmus C1read:2/3                      # 11s write, then in the next packet read, barrier, read through a second address
+litmus C1read:3/3                      # 11s write, then in the next packet read, barrier, read through a second address

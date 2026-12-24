@@ -1,0 +1,47 @@
+# gpu-fleet first: what matters most for this chip, in the order of tla/gpu/quality/matter.md. Compute only: nothing here renders. It ends after 5 minutes at the latest.
+# The seconds are the longest of an M1, an M4 and an M5 Max, or for a shorter share of a test what that comes to.
+# "C4:2/3" is the second of three processes that share the time of C4: to_tla.py counts processes. It wants 3 without a failure, or 9 where the known failure is a rare one
+# (C6 with busy CPUs, C4store). "+load": every CPU core works through memory meanwhile, because the one write known to land late did so only then.
+# Where the kernel knows a flag for the early end of compute, the even runs of C6 test nothing else.
+# C1kit is C1 without its packet that holds only a barrier: such a packet hangs an M3 and an M4, and on most chips nobody has tried.
+# On an M1, an M4 and an M5 Max these ran without a GPU error in "order" and "witness": C4, C3, C5, C2, C2ends, and C6 and C4store in other shares.
+# The whole plan ran on the M1 (2.4 minutes), the M4 and the M5 Max (3.3 each) on 2026-12-22, C1kit included.
+litmus C6:1/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:2/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:3/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:4/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:5/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:6/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:7/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:8/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:9/10+load                    # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C6:10/10+load                   # 5s writes seen by another queue, with busy CPUs; two queues
+litmus C4:1/3                          # 11s which barrier reaches a second address; one packet at a time
+litmus C4:2/3                          # 11s which barrier reaches a second address; one packet at a time
+litmus C4:3/3                          # 11s which barrier reaches a second address; one packet at a time
+litmus C4store:1/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:2/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:3/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:4/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:5/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:6/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:7/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:8/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C4store:9/9                     # 3s stores through an image, then a barrier, then a read; one packet at a time
+litmus C3:1/3                          # 8s does a barrier wait; one packet at a time
+litmus C3:2/3                          # 8s does a barrier wait; one packet at a time
+litmus C3:3/3                          # 8s does a barrier wait; one packet at a time
+litmus C5:1/4                          # 6s when launch arguments are read; one or two packets at a time
+litmus C5:2/4                          # 6s when launch arguments are read; one or two packets at a time
+litmus C5:3/4                          # 6s when launch arguments are read; one or two packets at a time
+litmus C5:4/4                          # 6s when launch arguments are read; one or two packets at a time
+litmus C2ends:1/4+load                 # 6s what the end of a packet publishes, with busy CPUs
+litmus C2ends:2/4+load                 # 6s what the end of a packet publishes, with busy CPUs
+litmus C2ends:3/4+load                 # 6s what the end of a packet publishes, with busy CPUs
+litmus C2ends:4/4+load                 # 6s what the end of a packet publishes, with busy CPUs
+litmus C1kit:1/3                       # 11s does a barrier publish the work of an earlier packet; up to 96 packets at a time
+litmus C1kit:2/3                       # 11s does a barrier publish the work of an earlier packet; up to 96 packets at a time
+litmus C1kit:3/3                       # 11s does a barrier publish the work of an earlier packet; up to 96 packets at a time
+litmus C2:1/3                          # 13s what a packet must end with; up to 96 packets at a time
+litmus C2:2/3                          # 13s what a packet must end with; up to 96 packets at a time
+litmus C2:3/3                          # 13s what a packet must end with; up to 96 packets at a time

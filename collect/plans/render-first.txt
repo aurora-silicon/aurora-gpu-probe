@@ -1,0 +1,7 @@
+# gpu-fleet render-first: the first renders on a chip of ours that has never had one, the smallest first. For chips whose render packets differ from those of the
+# three lab Macs: M4 Pro, M4 Max, and A18 Pro with older firmware. There it comes before any other plan that renders. A step that fails ends it.
+# It ran on an M1, a base M4 and an M5 Max on 2026-12-22, all three steps, without a GPU error. On the chips it is meant for it has run on paper only (hw/raw_dry).
+# Pixels are compared with what the CPU says, so a render that ends well and draws nothing fails, too.
+test_render 1 1                # 1s one small target is cleared, nothing is drawn
+test_render 2 2                # 1s one triangle over that target
+test_render                    # 1s all cases: many triangles, two passes, other formats, a larger target
