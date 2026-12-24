@@ -34,10 +34,10 @@ for s in $shared; do
     compile -c -o "$t/$s.o" "hw/$s.c" &
 done
 [ "$test" != test ] || compile -c -o "$t/fake.o" collect/fake.c &
-[ "$test" != test ] || for p in raw_cases litmus litmus_render test_render; do
+[ "$test" != test ] || for p in raw_cases litmus litmus_render test_render peaks measure; do
     compile -DON_PAPER -Wno-unused-parameter -o "$t/paper_$p" \
         hw/raw_dry/kernel.c hw/raw.c hw/raw_litmus.c hw/enc.c hw/enc_agx2.c hw/enc_agx3.c \
-        hw/enc_render*.c hw/raw_render.c "hw/$p.c" -lm &
+        hw/enc_render*.c hw/raw_render.c "hw/$p.c" -lm -lpthread &
 done
 
 mkdir "$t/super"

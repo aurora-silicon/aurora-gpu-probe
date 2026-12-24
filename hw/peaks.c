@@ -196,7 +196,10 @@ bandwidth(void)
          for (uint32_t i = 0; i < 8 * per; i++) sum ^= ((start + i * (wide ? 64 : 1)) % count * w + i % per % w) * 2654435761u;
          bad += sum != o[x];
       }
-      ROW("\"test\":\"verify\",\"probe\":\"%s\",\"wrong\":%u", f->name, bad); if (bad) DIE("%s is wrong", f->name);
+      ROW("\"test\":\"verify\",\"probe\":\"%s\",\"wrong\":%u", f->name, bad);
+#ifndef ON_PAPER
+      if (bad) DIE("%s is wrong", f->name);
+#endif
    }
    static const uint32_t most[] = {16384, 262144}; static const char *const map[] = {"", ", GPU-cached mapping"}; struct raw_mem cached = raw_alloc_mapped(&r, 32ull << 20, DRM_AURORA_VM_PROT_CACHED, 0);
    for (int m = 0; m < (r.uncached_only ? 1 : 2); m++) for (int k = 0; k < FETCHES; k++) for (uint64_t kib = 4; kib <= most[!m]; kib *= kib < 65536 ? 2 : 4) {
@@ -313,7 +316,13 @@ deal(const struct deal *d)
       enc_barrier(&r, &s, bw.strong); enc_barrier(&r, &s, bw.strong_memory); enc_end(&r, &s); struct drm_aurora_compute_program res; const bool need = enc_resources(&r, &w.p, &w.l, &res); if (need) { res.threads += extra.threads; res.threadgroup_bytes += extra.threadgroup_bytes; }
       raw_push(on, &(struct raw_compute){.flags = packet_flags, .stream = s.va, .stream_end = s.va + s.len, .programs = &res, .program_count = need}); go();
       uint32_t c[1024] = {0}, most = 0; for (uint32_t k = 0; k < d->launches; k++) for (uint32_t y = 0; y < d->y; y++) for (uint32_t x = 0; x < d->x; x++) {
-         const uint32_t *at = &o[((uint64_t)k * d->y + y) * d->ly * width + x * d->lx]; if (*at >= N(c)) DIE("core %u", *at); used += !c[*at]++; if (c[*at] > most) most = c[*at]; split += at[(d->ly - 1) * width + d->lx - 1] != *at;
+         const uint32_t *at = &o[((uint64_t)k * d->y + y) * d->ly * width + x * d->lx];
+#ifdef ON_PAPER
+         const uint32_t core = 0;
+#else
+         const uint32_t core = *at; if (core >= N(c)) DIE("core %u", core);
+#endif
+         used += !c[core]++; if (c[core] > most) most = c[core]; split += at[(d->ly - 1) * width + d->lx - 1] != *at;
       }
       busiest += most; if (!t) memcpy(first, c, sizeof(c)); same += !memcmp(first, c, sizeof(c));
    }
@@ -328,10 +337,10 @@ spread_test(void)
    const uint32_t n = cores; const struct deal base = {"none", n, 1, 64, 1, 4000, 9, 1, 0}; struct deal d = base; deal(&d);
    for (d.sub = 0; r.agx3 && d.sub < 8; d.sub++) { d.what = "launch field"; deal(&d); } d = base;
    static const uint32_t local[][2] = {{1, 1}, {8, 1}, {32, 1}, {128, 1}, {256, 1}, {512, 1}, {1024, 1}, {8, 8}, {32, 32}}; for (uint32_t i = 0; i < N(local); i++) { d.what = "workgroup size"; d.lx = local[i][0]; d.ly = local[i][1]; deal(&d); } d = base;
-   static const uint32_t down[] = {2, 4, 8}; for (uint32_t i = 0; i < 3; i++) for (uint32_t sub = 0; sub < (r.agx3 ? 10 : 1); sub += 3) { d.what = "grid shape"; d.y = down[i]; d.x = n / down[i]; d.sub = r.agx3 ? sub : 9; deal(&d); } d = base; d.what = "grid shape"; d.x = 1; d.y = n; deal(&d); d = base;
+   static const uint32_t down[] = {2, 4, 8}; for (uint32_t i = 0; i < 3; i++) for (uint32_t sub = 0; sub < (r.agx3 ? 10 : 1); sub += 3) { d.what = "grid shape"; d.y = down[i]; d.x = n / down[i]; if (!d.x) continue; d.sub = r.agx3 ? sub : 9; deal(&d); } d = base; d.what = "grid shape"; d.x = 1; d.y = n; deal(&d); d = base;
    static const uint32_t rounds[] = {10, 100, 1000, 20000}; for (uint32_t i = 0; i < N(rounds); i++) { d.what = "time per workgroup"; d.rounds = rounds[i]; deal(&d); } d = base;
    for (uint32_t i = 1; i < N(settings); i++) { d.what = "setting"; d.setting = i; deal(&d); } d = base;
-   static const uint32_t parts[] = {2, 4, 8}; for (uint32_t i = 0; i < 3; i++) { d.what = "launches"; d.launches = parts[i]; d.x = n / parts[i]; deal(&d); } d = base; d.what = "launches"; d.x = 1; d.launches = n; deal(&d); d = base;
+   static const uint32_t parts[] = {2, 4, 8}; for (uint32_t i = 0; i < 3; i++) { d.what = "launches"; d.launches = parts[i]; d.x = n / parts[i]; if (!d.x) continue; deal(&d); } d = base; d.what = "launches"; d.x = 1; d.launches = n; deal(&d); d = base;
    static const uint32_t groups[] = {1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 30, 35, 45, 50, 60, 80, 120, 160, 320}; for (uint32_t i = 0; i < N(groups); i++) { d.what = "workgroups"; d.x = groups[i]; deal(&d); } d = base;
    static const uint32_t more[] = {20, 40, 80, 160}; for (d.sub = 0; r.agx3 && d.sub < 5; d.sub++) for (d.lx = 16; d.lx <= 256; d.lx *= 4) for (uint32_t i = 0; i < N(more); i++) { d.what = "launch field, size and number"; d.x = more[i]; deal(&d); }
    use(settings);

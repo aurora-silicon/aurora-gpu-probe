@@ -17,7 +17,7 @@ static uint32_t mhz[3];
 static void
 clock_open(void)
 {
-   glob_t g; if (!glob("/sys/class/drm/card*/device/agx_stats", 0, NULL, &g)) snprintf(clock_sampler.path, sizeof(clock_sampler.path), "%s", g.gl_pathv[0]);
+   glob_t g = {0}; if (!glob("/sys/class/drm/card*/device/agx_stats", 0, NULL, &g)) { snprintf(clock_sampler.path, sizeof(clock_sampler.path), "%s", g.gl_pathv[0]); globfree(&g); }
 }
 static uint32_t
 clock_read(void)

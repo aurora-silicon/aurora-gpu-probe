@@ -76,6 +76,7 @@ typedef struct {
     PFN_vkDestroyInstance DestroyInstance;
     PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices;
     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties;
     PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties;
@@ -250,10 +251,12 @@ static void print_json_str(const char *s) {
 int main(int argc, char **argv) {
     const char *chip = "unknown";
     const char *suite = "spill";
+    bool driver_info_only = false;
     int iters = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--chip") && i + 1 < argc) chip = argv[++i];
         else if (!strcmp(argv[i], "--suite") && i + 1 < argc) suite = argv[++i];
+        else if (!strcmp(argv[i], "--driver-info")) driver_info_only = true;
         else if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = atoi(argv[++i]);
     }
     if (strcmp(suite, "spill") && strcmp(suite, "tex")) {
@@ -278,6 +281,7 @@ int main(int argc, char **argv) {
     LOAD_INST(inst, DestroyInstance);
     LOAD_INST(inst, EnumeratePhysicalDevices);
     LOAD_INST(inst, GetPhysicalDeviceProperties);
+    vk.GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)vk.GetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties2");
     LOAD_INST(inst, GetPhysicalDeviceMemoryProperties);
     LOAD_INST(inst, GetPhysicalDeviceQueueFamilyProperties);
     LOAD_INST(inst, EnumerateDeviceExtensionProperties);
@@ -301,6 +305,18 @@ int main(int argc, char **argv) {
         if (!pd && p.deviceType != 4 /* not CPU/llvmpipe */) { pd = pds[i]; pr = p; }
     }
     if (!pd) REFUSE("no hardware Vulkan GPU found (only software rasterizer)");
+    VkPhysicalDeviceDriverProperties drv = {T(PHYSICAL_DEVICE_DRIVER_PROPERTIES)};
+    if (vk.GetPhysicalDeviceProperties2 && pr.apiVersion >= ((1u << 22) | (2u << 12))) {
+        VkPhysicalDeviceProperties2 p2 = {T(PHYSICAL_DEVICE_PROPERTIES_2), .pNext = &drv};
+        vk.GetPhysicalDeviceProperties2(pd, &p2);
+        drv.driverName[VK_MAX_DRIVER_NAME_SIZE - 1] = 0;
+        drv.driverInfo[VK_MAX_DRIVER_INFO_SIZE - 1] = 0;
+    }
+    if (driver_info_only) {
+        printf("DRIVER_NAME\t%s\nDRIVER_INFO\t%s\n", drv.driverName, drv.driverInfo);
+        vk.DestroyInstance(inst, 0);
+        return 0;
+    }
     if (pr.limits.timestampPeriod <= 0.0f) REFUSE("Vulkan device does not report timestampPeriod");
 
     uint32_t qfc = 0;
@@ -395,7 +411,7 @@ int main(int argc, char **argv) {
     CHECK(vk.CreateFence(dev, &(VkFenceCreateInfo){T(FENCE_CREATE_INFO)}, 0, &fen));
 
     if (!strcmp(suite, "tex")) {
-        run_tex_suite(dev, &pr, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        run_tex_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
         vk.DestroyFence(dev, fen, 0);
         vk.DestroyQueryPool(dev, qp, 0);
         vk.DestroyCommandPool(dev, cp, 0);
@@ -494,6 +510,10 @@ int main(int argc, char **argv) {
             print_json_str(chip);
             printf(",\"gpu\":");
             print_json_str(pr.deviceName);
+            printf(",\"driver_name\":");
+            print_json_str(drv.driverName);
+            printf(",\"driver_info\":");
+            print_json_str(drv.driverInfo);
             printf(",\"driver_version\":%u,\"live_n\":%d,\"w\":%u,\"h\":%u,\"rounds\":%u,"
                    "\"instrs\":%d,\"alu\":%d,\"code_size\":%d,\"gprs\":%d,\"scratch\":%d,\"threads\":%d,"
                    "\"loops\":%d,\"spills\":%d,\"fills\":%d,\"us_med\":%.2f,\"us_q1\":%.2f,\"us_q3\":%.2f,\"spread\":%.3f}\n",
