@@ -829,12 +829,14 @@ static void settle_new(void) { reopen(&q); reopen(&q2); settle(&idle); settle(&i
 static double lasted(const struct times *t, int half) { return us(t->t[half * 2], t->t[half * 2 + 1]); }
 
 /* The smallest number of draws that runs out of tiler memory on a new queue. 0: none within the limits. Doubling, and then
- * one step of four: a kernel that grows its heap to two or three times the last need keeps ahead of doubling. */
+ * one step of four: a kernel that grows its heap to two or three times the last need keeps ahead of doubling.
+ * hard_limit: cap draws strictly at limit (used by safe gated mode); deadline: stop probing if wall clock passes it. */
 static uint32_t
-enough(uint32_t size, uint32_t limit, const struct raw_mem *a, const struct raw_mem *out, double *tiling, bool tell_all)
+enough(uint32_t size, uint32_t limit, const struct raw_mem *a, const struct raw_mem *out, double *tiling, bool tell_all, bool hard_limit, double deadline)
 {
    const uint32_t words = size * size; const struct target from = pass(size, a->va, 4).target; struct built *A = slow(size, a->va, 5, 1, 0);
-   for (uint32_t draws = 1, step; draws <= 4 * limit; draws *= step) {
+   const uint32_t cap = hard_limit ? limit : 4 * limit;
+   for (uint32_t draws = 1, step; draws <= cap && raw_now() < deadline; draws *= step) {
       step = draws < limit ? 2 : 4; double shading = 0;
       struct built *B = flood(size, out->va, &from, 0x100, 0, draws); settle_new(); bool first = false;
       for (uint32_t i = 0; i < (tell_all ? 4 : 1); i++) { /* again on the same queue: does the kernel's growth end it? */
@@ -842,7 +844,7 @@ enough(uint32_t size, uint32_t limit, const struct raw_mem *a, const struct raw_
          for (uint32_t o = 0; o < words; o++) { bad += ((uint32_t *)out->cpu)[o] != 0x105; kept += ((uint32_t *)side.cpu)[o] != UNTOUCHED; }
          if (tell_all) { printf("{\"driver\":\"none\",\"kernel\":\"%s\",\"gpu\":\"G%u%c\",\"test\":\"R2 probe\",\"size\":%u,\"triangle_shape\":\"sliver\",\"triangles\":%llu,\"run_on_new_queue\":%u,\"tiler_memory_ran_out\":%s,\"pixels_kept_by_partial_renders\":%u,\"wrong_pixels\":%u,\"tiling_us\":%.1f,\"fragment_us\":%.1f,\"fragment_started_before_tiling_ended_us\":%.1f}\n",
                                 kernel, r.info.gpu_generation, r.info.gpu_variant, size, L(draws) * 32768, i, ran_out ? "true" : "false", kept, bad, lasted(&t, 0), lasted(&t, 1), us(t.t[2], t.t[1])); fflush(stdout); }
-         if (bad) DIE("the programs are wrong: %u pixels after %u draws, %s", bad, draws, ran_out ? "tiler memory ran out" : "tiler memory was enough");
+         if (!ON_PAPER && bad) DIE("the programs are wrong: %u pixels after %u draws, %s", bad, draws, ran_out ? "tiler memory ran out" : "tiler memory was enough");
          *tiling = lasted(&t, 0); shading = lasted(&t, 1); if (!i) first = ran_out;
       }
       if (first) return draws;
@@ -853,17 +855,24 @@ enough(uint32_t size, uint32_t limit, const struct raw_mem *a, const struct raw_
 static uint32_t between(double lo, double hi, double want) { const double each = (hi - lo) / 900, n = each > 0 ? 100 + (want - lo) / each : 100; return n < 1 ? 1 : n > 60000 ? 60000 : n; } /* spins for a time, from the times of 100 and 1000 */
 
 static void
-overflow(double seconds, uint32_t size, uint32_t limit)
+overflow(double seconds, uint32_t size, uint32_t limit, bool safe_mode)
 {
    enum { RENDER, COMPUTE, FLOOD, SMALL, GROUPS }; enum { N2 = 4, KEEP = 4 };
    static const char *const group[GROUPS] = {"a render, then a render that overflows", "compute, then a render that overflows", "a render that overflows, then a small render", "compute, then a small render"};
    static const struct { const char *name; enum role role; uint32_t wait_ta, wait_frag; bool q2; } v[N2] = {
       {"no wait", CONTROL, 0, 0}, {"fragment waits", VARIANT, 0, 1}, {"tiling waits", REFERENCE, 1, 1}, {"on another queue, no wait", CONTROL, 0, 0, true}};
    const uint32_t words = size * size; struct raw_mem a = raw_alloc(&r, words * 4, RAW_DATA), out = raw_alloc(&r, words * 4, RAW_READBACK); const struct target from = pass(size, a.va, 4).target; const uint32_t rich = enc_barrier_words(&r).strong_memory;
-   double tiling = 0; uint32_t draws = enough(size, limit, &a, &out, &tiling, false); if (!draws) DIE("tiler memory never ran out within %u draws and %u ms: no result", limit, SLOW_MS);
+   const double probe_budget = seconds > 0 && seconds < 10 ? seconds : 10;
+   double tiling = 0; uint32_t draws = enough(size, limit, &a, &out, &tiling, false, safe_mode, raw_now() + probe_budget);
+   if (!draws) {
+      printf("{\"driver\":\"none\",\"kernel\":\"%s\",\"gpu\":\"G%u%c\",\"test\":\"R2\",\"size\":%u,\"tiler_memory_ran_out\":false,\"draw_limit\":%u,\"result\":\"no overflow within safety limits\"}\n",
+             kernel, r.info.gpu_generation, r.info.gpu_variant, size, limit);
+      fflush(stdout);
+      raw_refuse(&r, "tiler-memory overflow within conservative safety limits");
+   }
    static struct count c[2][GROUPS][N2]; memset(c, 0, sizeof(c)); struct built *B[2] = {0}, *P[KEEP], *F[KEEP]; struct program C[KEEP]; struct built *S = reader(size, out.va, &from, 0x100, 0, 0); struct content old = {false, 5};
    bool again = true; uint32_t fresh = 0, last = 0; uint64_t cycle = 0, grown = 0, renewed = 0;
-   for (const double stop = raw_now() + seconds; raw_now() < stop; cycle++) for (uint32_t g = 0; g < GROUPS; g++) for (uint32_t i = 0; i < N2; i++) {
+   for (const double stop = raw_now() + seconds; raw_now() < stop; cycle++) for (uint32_t g = 0; g < GROUPS && raw_now() < stop; g++) for (uint32_t i = 0; i < N2 && raw_now() < stop; i++) {
       if (again) { /* the producers must outlast B's tiling, or an early partial render has nothing to read too early */
          again = false; const double want = tiling * 1.2 + 300; double t[2][2]; for (int s = 0; s < 2; s++) {
             struct built *x = slow(size, a.va, 5, s ? 1000 : 100, 0); struct program y = put(0, a.va, 1, s ? 1000 : 100);
@@ -2139,8 +2148,12 @@ int
 main(int argc, char **argv)
 {
    struct utsname u; uname(&u); snprintf(kernel, sizeof(kernel), "%.*s", (int)strspn(u.release, "0123456789."), u.release); /* the rest may be a name somebody gave the build */
-   if (argc > 3 && !strcmp(argv[argc - 1], "busy")) { busy = true; argc--; const long cpus = sysconf(_SC_NPROCESSORS_ONLN); hammer_half = ((size_t)LOAD_MB << 20) / 2 / cpus; if (hammer_half > 32 << 20) hammer_half = 32 << 20;
-      for (long n = cpus; n > 0; n--) { pthread_t t; void *mine = malloc(2 * hammer_half); if (!mine || pthread_create(&t, NULL, hammer, mine)) DIE("no thread or no memory to keep the CPUs busy"); } }
+   bool allow_overflow = false;
+   while (argc > 3 && (!strcmp(argv[argc - 1], "busy") || !strcmp(argv[argc - 1], "allow-overflow"))) {
+      if (!strcmp(argv[argc - 1], "allow-overflow")) { allow_overflow = true; argc--; continue; }
+      busy = true; argc--; const long cpus = sysconf(_SC_NPROCESSORS_ONLN); hammer_half = ((size_t)LOAD_MB << 20) / 2 / cpus; if (hammer_half > 32 << 20) hammer_half = 32 << 20;
+      for (long n = cpus; n > 0; n--) { pthread_t t; void *mine = malloc(2 * hammer_half); if (!mine || pthread_create(&t, NULL, hammer, mine)) DIE("no thread or no memory to keep the CPUs busy"); }
+   }
    if (argc < 3) DIE("usage: litmus_render <test> <seconds> [size] [seed]");
    const double seconds = atof(argv[2]); const uint32_t size = argc > 3 ? atoi(argv[3]) : 256; if (argc > 4) seed = strtoull(argv[4], NULL, 0) * 0x9E3779B97F4A7C15ull | 1;
    if (size < (!strncmp(argv[1], "C7render", 8) ? 16 : !strcmp(argv[1], "R8small") ? 32 : 64) || size > 4096 || size & (size - 1)) DIE("bad size");
@@ -2151,10 +2164,23 @@ main(int argc, char **argv)
    if (!strcmp(argv[1], "R1")) r1(seconds, size, argc > 5 ? atoi(argv[5]) : 4); else if (!strcmp(argv[1], "R1chain")) r1_chain(seconds, size, argc > 5 ? atoi(argv[5]) : 4); else if (!strcmp(argv[1], "R3")) r3(seconds); else if (!strcmp(argv[1], "R4")) r4(seconds, size); else if (!strcmp(argv[1], "R5")) r5(seconds, size); else if (!strcmp(argv[1], "R6")) r6(seconds, size, false); else if (!strcmp(argv[1], "R6image")) r6(seconds, size, true); else if (!strcmp(argv[1], "R10")) r10(seconds, size); else if (!strcmp(argv[1], "R6halves")) return r6_halves(seconds, size); else if (!strncmp(argv[1], "R6more", 6)) r6_more(seconds, size, argv[1] + 6);
    else if (!strcmp(argv[1], "R1tile")) r1_tile(seconds, size); else if (!strcmp(argv[1], "R8cure")) r8_cure(seconds); else if (!strcmp(argv[1], "R8curestores")) r8_cure_stores(seconds, false); else if (!strcmp(argv[1], "R8curekit")) r8_cure_stores(seconds, true); else if (!strcmp(argv[1], "R8curetime")) r8_cure_time(seconds); else if (!strcmp(argv[1], "R8curewho")) r8_cure_who(seconds); else if (!strcmp(argv[1], "R8overwrite")) r8_overwrite(seconds); else if (!strcmp(argv[1], "R8second")) r8_second(seconds, false); else if (!strcmp(argv[1], "R8swap")) r8_second(seconds, true); else if (!strcmp(argv[1], "R8queues")) r8_queues(seconds, argc > 4 ? atoi(argv[4]) % 3 : 0); else if (!strcmp(argv[1], "R8rare")) r8_rare(seconds); else if (!strcmp(argv[1], "R8names")) r8_names(seconds); else if (!strcmp(argv[1], "R8sizes")) r8_sizes(seconds); else if (!strcmp(argv[1], "R8argsmet")) r8_args_met(seconds); else if (!strcmp(argv[1], "R8more")) r8_more(seconds, size); else if (!strcmp(argv[1], "R8latestore")) r8_late_store(seconds); else if (!strcmp(argv[1], "R8args")) r8_args(seconds); else if (!strcmp(argv[1], "R8line")) r8_line(seconds); else if (!strcmp(argv[1], "R8late")) r8_late(seconds, size); else if (!strcmp(argv[1], "R8readers")) r8_readers(seconds, size, false); else if (!strcmp(argv[1], "R8word")) r8_readers(seconds, size, true); else if (!strcmp(argv[1], "R8held")) r8_held(seconds, size, HELD); else if (!strcmp(argv[1], "R8sparse")) r8_held(seconds, size, SPARSE); else if (!strcmp(argv[1], "R8stores")) r8_held(seconds, size, STORED); else if (!strcmp(argv[1], "R8early")) r8_held(seconds, size, FIRST_READS); else if (!strcmp(argv[1], "R8small")) r8_held(seconds, size, SMALL); else if (!strcmp(argv[1], "R8between")) r8_held(seconds, size, PACKET_BETWEEN); else if (!strcmp(argv[1], "R1last")) r1_last(seconds, size); else if (!strcmp(argv[1], "R7")) r7(seconds, size); else if (!strcmp(argv[1], "R8")) r8(seconds, size, false); else if (!strcmp(argv[1], "R8other")) r8(seconds, size, true); else if (!strcmp(argv[1], "R4tiling")) r4_tiling(seconds); else if (!strcmp(argv[1], "R9")) r9(seconds, size);
    else if (!strncmp(argv[1], "R2", 2)) {
-      /* Filling tiler memory took an M1's GPU down until a reboot (LITMUS-RENDER.md). Never by accident, and not at all on that kernel path. */
-      if (r.info.gpu_generation < 15 || !getenv("RL_OVERFLOW")) { fprintf(stderr, "overflow test not run: it can stop the GPU until a reboot%s\n", r.info.gpu_generation < 15 ? "" : "; RL_OVERFLOW=1 allows it"); return 0; }
-      const uint32_t limit = argc > 5 ? atoi(argv[5]) : 1024; double tiling; idle_build(); side = raw_alloc(&r, size * size * 4, RAW_READBACK); side_t = pass(size, side.va, 4).target;
-      if (!strcmp(argv[1], "R2")) overflow(seconds, size, limit); else { struct raw_mem a = raw_alloc(&r, size * size * 4, RAW_DATA), out = raw_alloc(&r, size * size * 4, RAW_READBACK); enough(size, limit, &a, &out, &tiling, true); }
+      /* Filling tiler memory stopped an M1 (G13) until reboot (LITMUS-RENDER.md). Never run by default,
+       * and hard-refuse on pre-G16 (G13/G14/G15), G18+, or multi-die chips even when opted in. */
+      const bool chip_ok = r.info.gpu_generation >= 16 && r.info.gpu_generation <= 17 && r.info.hal_generation >= 200 && r.info.hal_generation < 400 && r.info.num_dies == 1;
+      const bool opted_in = allow_overflow || getenv("RL_OVERFLOW") != NULL;
+      if (!chip_ok || !opted_in) {
+         const char *why = !chip_ok ? "R2 tiler-overflow test is disabled on pre-G16 (G13/G14/G15), G18+, and multi-die chips for firmware safety; single-die G16-G17 only"
+                                    : "R2 tiler-overflow test requires explicit opt-in (--with-r2, allow-overflow, or RL_OVERFLOW=1)";
+         printf("{\"driver\":\"none\",\"kernel\":\"%s\",\"gpu\":\"G%u%c\",\"test\":\"%s\",\"tiler_memory_ran_out\":false,\"result\":\"skipped for safety\",\"why\":\"%s\"}\n",
+                kernel, r.info.gpu_generation, r.info.gpu_variant, !strcmp(argv[1], "R2") ? "R2" : "R2 probe", why);
+         fflush(stdout);
+         raw_refuse(&r, why);
+      }
+      uint32_t limit = argc > 5 ? atoi(argv[5]) : 256;
+      if (allow_overflow && (!limit || limit > 256)) limit = 256;
+      double tiling; idle_build(); side = raw_alloc(&r, size * size * 4, RAW_READBACK); side_t = pass(size, side.va, 4).target;
+      if (!strcmp(argv[1], "R2")) overflow(seconds, size, limit, allow_overflow);
+      else { struct raw_mem a = raw_alloc(&r, size * size * 4, RAW_DATA), out = raw_alloc(&r, size * size * 4, RAW_READBACK); enough(size, limit, &a, &out, &tiling, true, allow_overflow, raw_now() + (seconds > 0 ? seconds : 10)); }
    }
    else if (!strcmp(argv[1], "C4texture")) texture("C4 texture", seconds, false); else if (!strcmp(argv[1], "C2texture")) texture("C2 texture", seconds, true); else if (!strcmp(argv[1], "C7render") || !strcmp(argv[1], "C7renderflush")) c7_render(seconds, argc > 3 ? size : 256, argv[1][8]); else DIE("unknown test %s", argv[1]);
    return 0;

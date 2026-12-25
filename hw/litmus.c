@@ -1,6 +1,6 @@
 /* Ordering and visibility tests from tla/gpu/LITMUS.md, run without Mesa.
  *
- * usage: litmus [may-hang] <test>...   tests: C1 to C9, C2ends, C4fresh, C4image, C5far, C6image, C7inside, C4same, C4weak, C4halves, C1beside, C1chain, C4store, C7mark, C7image, C1kit, C1read, CPUwrites, atomics, lastwait, C7last, C7lastmark, C4step, C4bound, C7weak, wordcost, BARRIERONLY
+ * usage: litmus [may-hang] <test>...   tests: C1 to C9, C2ends, C4fresh, C4image, C5far, C6image, C7inside, C4same, C4weak, C4halves, C1beside, C1chain, C4store, C7mark, C7image, C1kit, C1read, CPUwrites, atomics, streamorder, lastwait, C7last, C7lastmark, C4step, C4bound, C7weak, wordcost, BARRIERONLY
  *        litmus list                   says which of them may hang this GPU
  * <test>+load runs a test while all CPUs but one stream through memory: a write that is reported done before it has landed was seen
  * late only under such load.
@@ -505,6 +505,79 @@ c5(void)
          const uint32_t first = tally(1) - a, second = tally(2) - b; tried(&c[i]); c[i].bad += second != 128 * 64; c[i].words += second == 64 * 64; c[i].other += first != 64 * 64 || (second != 128 * 64 && second != 64 * 64);
       }
       SETUP(setup, "\"mapping\":\"uncached\",\"store\":\"%s\",\"pass\":%u", k ? "coherent" : "plain", pass); report("C5 args need", setup, 12, c, 4, ORDER_CONTROL);
+   }
+}
+
+/* ---- streamorder: A_STREAM_ORDER ("launches in the same compute packet start in stream order").
+ * Launch 1 reads indirect workgroup counts from memory (OLD) while Launch 2 overwrites that memory (NEW)
+ * in the same packet with no barrier between them (reuse argument memory). Under A_STREAM_ORDER + ARGS_LATCHED,
+ * Launch 1 must start and latch OLD before Launch 2 starts and writes NEW, even behind a crowd launch that fills
+ * the cores or across back-to-back pairs. Controls reverse the order in the same packet (no barrier) or run the
+ * overwrite on a second queue with no sync (where start order is not guaranteed). ---- */
+static void
+stream_order(void)
+{
+   enum { OLD_SO = 128, NEW_SO = 1, PAIRS_SO = 4, SO_PASSES = 6 };
+   if (!r.indirect) raw_refuse(&r, "a launch that reads its counts from memory");
+   if (!tallies.va) tallies = raw_alloc(&r, 4096, RAW_READBACK);
+   buffers();
+   const uint32_t brief = spins(crowd(), 200);
+   const bool use_two = r.info.num_dies == 1 && two_queues();
+   struct raw_queue *const q1 = use_two ? first : &q;
+   enum kind { REV_16, REV_CROWD, OTHER_Q, DIRECT, CROWD, CROWD_BAR, FOUR_PAIRS, REF };
+   const struct { const char *name; enum role role; enum kind kind; } v[] = {
+      {"overwrite, 16 launches, args", ORDER_CONTROL, REV_16},
+      {"overwrite, long launch, args", ORDER_CONTROL, REV_CROWD},
+      {"other queue overwrites", ORDER_CONTROL, OTHER_Q},
+      {"args, overwrite", VARIANT, DIRECT},
+      {"crowd, args, overwrite", VARIANT, CROWD},
+      {"crowd, strong, args, overwrite", VARIANT, CROWD_BAR},
+      {"4 pairs, args then overwrite", VARIANT, FOUR_PAIRS},
+      {"args, memory, overwrite", REFERENCE, REF},
+   };
+   for (uint32_t pass = 0; pass < passes(SO_PASSES); pass++) for (uint32_t k = 0; k < stores(); k++) {
+      if (!k) new_args();
+      struct count c[N(v)]; for (uint32_t i = 0; i < N(v); i++) c[i] = (struct count){.name = v[i].name, .role = v[i].role};
+      const double stop = raw_now() + 0.45;
+      while (c[0].rounds < ROUNDS / 4 && raw_now() < stop) for (uint32_t i = 0; i < N(v); i++) {
+         if (v[i].kind == OTHER_Q && !use_two) continue;
+         if (v[i].kind == FOUR_PAIRS) {
+            uint64_t at[PAIRS_SO]; uint32_t before[PAIRS_SO];
+            begin();
+            for (uint32_t j = 0; j < PAIRS_SO; j++) { at[j] = slot_va(turn++); before[j] = tally(j); set(at[j], OLD_SO); }
+            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
+            begin();
+            for (uint32_t j = 0; j < PAIRS_SO; j++) { count_groups(at[j], j, 1); put(store[k], at[j], 1, NEW_SO, 1, 0); }
+            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
+            uint32_t bad_any = 0, stale_cnt = 0, other_cnt = 0;
+            for (uint32_t j = 0; j < PAIRS_SO; j++) {
+               const uint32_t got = tally(j) - before[j];
+               if (got != OLD_SO * 64) { bad_any = 1; if (got == NEW_SO * 64) stale_cnt++; else other_cnt++; }
+            }
+            tried(&c[i]); c[i].bad += bad_any; c[i].words += stale_cnt; c[i].other += other_cnt;
+            continue;
+         }
+         const uint64_t at = slot_va(turn++); const uint32_t before = tally(0);
+         begin(); set(at, OLD_SO); word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
+         if (v[i].kind == OTHER_Q) {
+            begin(); crowd_for(brief); word(bw.strong); count_groups(at, 0, 1); word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1));
+            begin(); put(store[k], at, 1, NEW_SO, 1, 0); word(bw.strong_memory); end(second, false, 0); check(raw_kick(second));
+            check(raw_wait(second, 10)); done(q1);
+         } else {
+            begin();
+            if (v[i].kind == REV_16) { put(store[k], at, 1, NEW_SO, 1, 0); for (int n = 0; n < 16; n++) launch(EMPTY, 64, 0, 0, (uint64_t[]){0}); count_groups(at, 0, 1); }
+            else if (v[i].kind == REV_CROWD) { put(store[k], at, 1, NEW_SO, 1, 0); crowd_for(brief); count_groups(at, 0, 1); }
+            else if (v[i].kind == DIRECT) { count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
+            else if (v[i].kind == CROWD) { crowd_for(brief); count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
+            else if (v[i].kind == CROWD_BAR) { crowd_for(brief); word(bw.strong); count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
+            else { count_groups(at, 0, 1); word(bw.strong_memory); put(store[k], at, 1, NEW_SO, 1, 0); }
+            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
+         }
+         const uint32_t got = tally(0) - before;
+         tried(&c[i]); c[i].bad += got != OLD_SO * 64; c[i].words += got == NEW_SO * 64; c[i].other += got != OLD_SO * 64 && got != NEW_SO * 64;
+      }
+      SETUP(setup, "\"mapping\":\"uncached\",\"store\":\"%s\",\"pass\":%u", k ? "coherent" : "plain", pass);
+      report("stream order", setup, 12, c, N(v), ORDER_CONTROL);
    }
 }
 
@@ -1339,7 +1412,7 @@ main(int argc, char **argv)
    raw_open(&r); raw_queue_open(&r, &q); bw = enc_barrier_words(&r); if (bw.weak == bw.strong) bw.weak = NO_SUCH_WORD;
    cs = raw_alloc(&r, 1 << 20, RAW_DATA); out = raw_alloc(&r, MAX_LEN, RAW_READBACK); trash = raw_alloc(&r, MAX_LEN, RAW_DATA);
    static const struct { const char *name; void (*run)(void); bool (*risky)(void); } tests[] = {{"C1", c1}, {"C1kit", c1_kit}, {"C1read", c1_read}, {"C2", c2}, {"C3", c3}, {"C3parts", c3parts}, {"C4", c4}, {"C5", c5}, {"C6", c6}, {"C7", c7}, {"C8", c8}, {"C9", c9},
-      {"C2ends", c2_ends}, {"C4fresh", c4_fresh}, {"C4image", c4_image}, {"C5far", c5_far}, {"C6image", c6_image}, {"C4same", c4_same}, {"C4weak", c4_weak}, {"C4halves", c4_halves}, {"C1beside", c1_beside}, {"C1chain", c1_chain}, {"C4store", c4_store}, {"C7mark", c7_mark}, {"C7image", c7_image}, {"CPUwrites", cpu_writes}, {"atomics", atomics}, {"C4step", c4_step}, {"C4bound", c4_bound}, {"C7weak", c7_weak}, {"wordcost", word_cost}, {"C7inside", c7_inside}, {"lastwait", last_wait}, {"C7last", last_word}, {"C7lastmark", last_word_mark}, {"BARRIERONLY", barrier_only, only_risky}};
+      {"C2ends", c2_ends}, {"C4fresh", c4_fresh}, {"C4image", c4_image}, {"C5far", c5_far}, {"C6image", c6_image}, {"C4same", c4_same}, {"C4weak", c4_weak}, {"C4halves", c4_halves}, {"C1beside", c1_beside}, {"C1chain", c1_chain}, {"C4store", c4_store}, {"C7mark", c7_mark}, {"C7image", c7_image}, {"CPUwrites", cpu_writes}, {"atomics", atomics}, {"streamorder", stream_order}, {"C4step", c4_step}, {"C4bound", c4_bound}, {"C7weak", c7_weak}, {"wordcost", word_cost}, {"C7inside", c7_inside}, {"lastwait", last_wait}, {"C7last", last_word}, {"C7lastmark", last_word_mark}, {"BARRIERONLY", barrier_only, only_risky}};
    if (argc == 2 && !strcmp(argv[1], "list")) { for (uint32_t t = 0; t < N(tests); t++) printf("%s%s\n", tests[t].name, (tests[t].risky ? tests[t].risky : never_risky)() ? "  may hang this GPU" : ""); return 0; }
    bool allowed = false; for (int i = 1; i < argc; i++) allowed |= !strcmp(argv[i], "may-hang");
    for (int late = 0; late < 2; late++) for (int i = 1; i < argc; i++) {
