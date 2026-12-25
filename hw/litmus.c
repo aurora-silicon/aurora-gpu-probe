@@ -511,8 +511,10 @@ c5(void)
 /* ---- streamorder: do launches in one compute stream start in order (A_STREAM_ORDER)?
  * Launch A (`count`, spanning multiple waves across all cores) atomically increments mark[tid] at
  * entry on threadgroup 0 (tid 0..63) while its remaining threadgroups keep the CDM busy.
- * Launch B (`get`, 64 threads, spin=1) reads mark[0..63] from a fresh uncached slice.
- * Reading 0 means B's load reached L2 before A's threadgroup-0 entry atomic: B started before A.
+ * Launch B (`get`, 64 threads, spin=1) reads mark[0..63] with a plain load from a fresh uncached slice.
+ * Reading 1 means A's threadgroup-0 entry atomic landed before B's load; reading 0 can reflect
+ * either out-of-order start OR visibility delay (cross-die coherence / concurrent overlap) and
+ * therefore requires human inspection rather than proving out-of-order start.
  * Same-kind failing controls with zero artificial head start:
  *   - "two queues, concurrent": exact same Launch A on q1 and Launch B on q2, released together
  *     from a shared gate syncobj with alternating submission order (single-die chips only).
