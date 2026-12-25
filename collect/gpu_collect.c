@@ -78,7 +78,7 @@ at_(const char *path)
 static const struct program { const char *name; int (*main)(int, char **); bool traced; int mb; /* memory it takes, at most */ bool external; } programs[] = {
    {"raw_cases", raw_cases_main, false, 50, false}, {"measure", measure_main, false, 900, false}, {"litmus", litmus_main, false, 200, false}, {"litmus_render", litmus_render_main, true, 200, false}, {"litmus_gen", litmus_gen_main, false, 200, false}, {"measure_render", measure_render_main, false, 200, false},
    {"test_render", test_render_main, false, 200, false}, {"peaks", peaks_main, false, 1250 /* "owner", not in the plan: 1600 */, false}, {"peaks_render", peaks_render_main, false, 1100, false},
-   {"vk_spill", NULL, false, 512, true}, {"vk_tex", NULL, false, 512, true}, {"vk_occ", NULL, false, 512, true}, {"vk_gfx", NULL, false, 512, true},
+   {"vk_spill", NULL, false, 512, true}, {"vk_tex", NULL, false, 512, true}, {"vk_occ", NULL, false, 512, true}, {"vk_gfx", NULL, false, 512, true}, {"vk_rt", NULL, false, 512, true}, {"vk_render_micro", NULL, false, 512, true},
 #ifdef TEST
    {"fake", fake_main, true, 10, false}, {"fake_render", fake_main, true, 10, false}, {"fake_big", fake_main, true, 1 << 30, false},
 #endif
@@ -580,7 +580,9 @@ start(const struct step *p, int out[2], int err[2])
       if (chdir(work)) { perror(work); _exit(126); }
       const char *suite = !strcmp(p->program->name, "vk_tex") ? "tex"
                         : !strcmp(p->program->name, "vk_occ") ? "occ"
-                        : !strcmp(p->program->name, "vk_gfx") ? "gfx" : NULL;
+                        : !strcmp(p->program->name, "vk_gfx") ? "gfx"
+                        : !strcmp(p->program->name, "vk_rt") ? "rt"
+                        : !strcmp(p->program->name, "vk_render_micro") ? "render_micro" : NULL;
       if (!*helper || access(helper, X_OK)) { fprintf(stderr, "aurora-gpu-spill not found beside %s; skipping Vulkan %s sweep\n", NAME, suite ? suite : "spill"); _exit(RAW_REFUSED); }
       char chip[32]; soc_label(chip, sizeof(chip));
       char *argv_spill[] = {"aurora-gpu-spill", "--chip", chip, NULL};
@@ -965,8 +967,8 @@ preflight(const struct fleet *f)
 }
 static const char usage[] =
    "usage: sudo ./" NAME " [plan] [options]     measures this Mac's GPU and writes one results file here.\n"
-   "  (default)      all: one-shot probe (~14-18 min) — check, Vulkan spill/texture/occupancy/graphics sweeps, compute/render timings & peaks, and safe ordering tests\n"
-   "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill/texture/occupancy sweeps, single-queue compute ordering)\n"
+   "  (default)      all: one-shot probe (~15-19 min) — check, Vulkan spill/texture/occupancy/graphics/RT/render-micro sweeps, compute/render timings & peaks, and safe ordering tests\n"
+   "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill/texture/occupancy/RT sweeps, single-queue compute ordering)\n"
    "  --no-render    skip rendering steps\n"
    "  --list         show the steps of the plan and exit\n"
    "  --yes          do not prompt before starting\n"

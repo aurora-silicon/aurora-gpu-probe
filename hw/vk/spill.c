@@ -2,7 +2,7 @@
  * Loads libvulkan.so.1 dynamically at runtime so no Vulkan SDK or dev headers are needed to build.
  * Exits with code 3 (RAW_REFUSED) if Vulkan is unavailable on this machine.
  *
- * Usage: aurora-gpu-spill [--suite spill|tex|occ|gfx] [--chip <name>] [--iters N]
+ * Usage: aurora-gpu-spill [--suite spill|tex|occ|gfx|rt|render_micro] [--chip <name>] [--iters N]
  * Emits one JSONL record per measurement row to stdout. */
 #include <dlfcn.h>
 #include <stdbool.h>
@@ -77,6 +77,8 @@ typedef struct {
     PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices;
     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
     PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2;
+    PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2;
+    PFN_vkGetPhysicalDeviceFormatProperties GetPhysicalDeviceFormatProperties;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties;
     PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties;
@@ -132,6 +134,7 @@ typedef struct {
     PFN_vkCmdSetScissor CmdSetScissor;
     PFN_vkCmdBindVertexBuffers CmdBindVertexBuffers;
     PFN_vkCmdDraw CmdDraw;
+    PFN_vkCmdDrawIndirect CmdDrawIndirect;
     PFN_vkResetCommandBuffer ResetCommandBuffer;
     PFN_vkBeginCommandBuffer BeginCommandBuffer;
     PFN_vkEndCommandBuffer EndCommandBuffer;
@@ -147,6 +150,12 @@ typedef struct {
     PFN_vkGetQueryPoolResults GetQueryPoolResults;
     PFN_vkGetPipelineExecutablePropertiesKHR GetPipelineExecutablePropertiesKHR;
     PFN_vkGetPipelineExecutableStatisticsKHR GetPipelineExecutableStatisticsKHR;
+    PFN_vkGetBufferDeviceAddress GetBufferDeviceAddress;
+    PFN_vkCreateAccelerationStructureKHR CreateAccelerationStructureKHR;
+    PFN_vkDestroyAccelerationStructureKHR DestroyAccelerationStructureKHR;
+    PFN_vkGetAccelerationStructureBuildSizesKHR GetAccelerationStructureBuildSizesKHR;
+    PFN_vkCmdBuildAccelerationStructuresKHR CmdBuildAccelerationStructuresKHR;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR GetAccelerationStructureDeviceAddressKHR;
 } VkApi;
 
 static VkApi vk;
@@ -260,6 +269,8 @@ static void print_json_str(const char *s) {
 #include "tex_probe.h"
 #include "occ_probe.h"
 #include "gfx_probe.h"
+#include "rt_probe.h"
+#include "render_micro_probe.h"
 
 int main(int argc, char **argv) {
     const char *chip = "unknown";
@@ -272,11 +283,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--driver-info")) driver_info_only = true;
         else if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = atoi(argv[++i]);
     }
-    if (strcmp(suite, "spill") && strcmp(suite, "tex") && strcmp(suite, "occ") && strcmp(suite, "gfx")) {
-        fprintf(stderr, "unknown --suite %s (expected spill, tex, occ, or gfx)\n", suite);
+    if (strcmp(suite, "spill") && strcmp(suite, "tex") && strcmp(suite, "occ") && strcmp(suite, "gfx")
+        && strcmp(suite, "rt") && strcmp(suite, "render_micro")) {
+        fprintf(stderr, "unknown --suite %s (expected spill, tex, occ, gfx, rt, or render_micro)\n", suite);
         return 2;
     }
-    if (iters < 0) iters = !strcmp(suite, "occ") ? 9 : (!strcmp(suite, "tex") || !strcmp(suite, "gfx")) ? 11 : 15;
+    if (iters < 0) iters = !strcmp(suite, "occ") ? 9
+        : (!strcmp(suite, "tex") || !strcmp(suite, "gfx") || !strcmp(suite, "rt") || !strcmp(suite, "render_micro")) ? 11 : 15;
     if (iters < 3) iters = 3;
     if (iters > 64) iters = 64;
 
@@ -295,6 +308,8 @@ int main(int argc, char **argv) {
     LOAD_INST(inst, EnumeratePhysicalDevices);
     LOAD_INST(inst, GetPhysicalDeviceProperties);
     vk.GetPhysicalDeviceProperties2 = (PFN_vkGetPhysicalDeviceProperties2)vk.GetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties2");
+    vk.GetPhysicalDeviceFeatures2 = (PFN_vkGetPhysicalDeviceFeatures2)vk.GetInstanceProcAddr(inst, "vkGetPhysicalDeviceFeatures2");
+    vk.GetPhysicalDeviceFormatProperties = (PFN_vkGetPhysicalDeviceFormatProperties)vk.GetInstanceProcAddr(inst, "vkGetPhysicalDeviceFormatProperties");
     LOAD_INST(inst, GetPhysicalDeviceMemoryProperties);
     LOAD_INST(inst, GetPhysicalDeviceQueueFamilyProperties);
     LOAD_INST(inst, EnumerateDeviceExtensionProperties);
@@ -338,37 +353,110 @@ int main(int argc, char **argv) {
     if (qfc > 16) qfc = 16;
     vk.GetPhysicalDeviceQueueFamilyProperties(pd, &qfc, qfs);
     uint32_t qfam = UINT32_MAX;
-    VkFlags need_q = !strcmp(suite, "gfx") ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT;
+    VkFlags need_q = (!strcmp(suite, "gfx") || !strcmp(suite, "render_micro")) ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT;
     for (uint32_t i = 0; i < qfc; i++) {
         if ((qfs[i].queueFlags & need_q) && qfs[i].timestampValidBits > 0) { qfam = i; break; }
     }
-    if (qfam == UINT32_MAX) REFUSE("no %s queue with timestamp support", !strcmp(suite, "gfx") ? "graphics" : "compute");
+    if (qfam == UINT32_MAX) REFUSE("no %s queue with timestamp support", (need_q == VK_QUEUE_GRAPHICS_BIT) ? "graphics" : "compute");
 
     VkPhysicalDeviceMemoryProperties mp = {0};
     vk.GetPhysicalDeviceMemoryProperties(pd, &mp);
 
-    /* Enable VK_KHR_pipeline_executable_properties if supported by the driver. */
+    /* Query available device extensions. */
     uint32_t ext_n = 0;
-    bool has_pep = false;
+    bool has_pep = false, has_as = false, has_rq = false, has_dh = false, has_bda_ext = false;
     if (vk.EnumerateDeviceExtensionProperties(pd, NULL, &ext_n, NULL) == VK_SUCCESS && ext_n > 0) {
         VkExtensionProperties *exts_avail = calloc(ext_n, sizeof *exts_avail);
         if (exts_avail && vk.EnumerateDeviceExtensionProperties(pd, NULL, &ext_n, exts_avail) == VK_SUCCESS) {
-            for (uint32_t i = 0; i < ext_n; i++)
-                if (!strcmp(exts_avail[i].extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) { has_pep = true; break; }
+            for (uint32_t i = 0; i < ext_n; i++) {
+                const char *en = exts_avail[i].extensionName;
+                if (!strcmp(en, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME)) has_pep = true;
+                else if (!strcmp(en, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME)) has_as = true;
+                else if (!strcmp(en, VK_KHR_RAY_QUERY_EXTENSION_NAME)) has_rq = true;
+                else if (!strcmp(en, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) has_dh = true;
+                else if (!strcmp(en, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) has_bda_ext = true;
+            }
         }
         free(exts_avail);
     }
 
-    const char *exts[] = {VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME};
+    const bool is_rt = !strcmp(suite, "rt");
+    uint32_t rt_scratch_align = 256u;
+    const char *exts[8];
+    uint32_t en_cnt = 0;
+    VkPhysicalDeviceVulkan12Features en_f12 = {
+        T(PHYSICAL_DEVICE_VULKAN_1_2_FEATURES), .bufferDeviceAddress = VK_TRUE
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR en_fas = {
+        T(PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR), .pNext = &en_f12, .accelerationStructure = VK_TRUE
+    };
+    VkPhysicalDeviceRayQueryFeaturesKHR en_frq = {
+        T(PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR), .pNext = &en_fas, .rayQuery = VK_TRUE
+    };
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pep = {
         T(PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR), .pipelineExecutableInfo = VK_TRUE
     };
+    void *dev_pnext = NULL;
+
+    if (is_rt) {
+        bool has_bda = has_bda_ext || pr.apiVersion >= VK_API_VERSION_1_2;
+        if (!has_as || !has_rq || !has_dh || !has_bda || !vk.GetPhysicalDeviceFeatures2) {
+            rt_emit_skip(chip, &pr, &drv, has_as, has_rq, has_dh, has_bda);
+            vk.DestroyInstance(inst, 0);
+            return 0;
+        }
+        VkPhysicalDeviceVulkan12Features f12 = {T(PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)};
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR fas = {
+            T(PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR), .pNext = &f12
+        };
+        VkPhysicalDeviceRayQueryFeaturesKHR frq = {
+            T(PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR), .pNext = &fas
+        };
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR fpep = {
+            T(PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR), .pNext = &frq
+        };
+        VkPhysicalDeviceFeatures2 f2 = {
+            T(PHYSICAL_DEVICE_FEATURES_2), .pNext = has_pep ? (void *)&fpep : (void *)&frq
+        };
+        vk.GetPhysicalDeviceFeatures2(pd, &f2);
+        if (!fas.accelerationStructure || !frq.rayQuery || !f12.bufferDeviceAddress) {
+            rt_emit_skip(chip, &pr, &drv, fas.accelerationStructure, frq.rayQuery, has_dh, f12.bufferDeviceAddress);
+            vk.DestroyInstance(inst, 0);
+            return 0;
+        }
+        has_pep = has_pep && fpep.pipelineExecutableInfo;
+        if (vk.GetPhysicalDeviceProperties2) {
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR as_props = {
+                T(PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR)
+            };
+            VkPhysicalDeviceProperties2 pr2 = {T(PHYSICAL_DEVICE_PROPERTIES_2), .pNext = &as_props};
+            vk.GetPhysicalDeviceProperties2(pd, &pr2);
+            if (as_props.minAccelerationStructureScratchOffsetAlignment)
+                rt_scratch_align = as_props.minAccelerationStructureScratchOffsetAlignment;
+        }
+        exts[en_cnt++] = VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME;
+        exts[en_cnt++] = VK_KHR_RAY_QUERY_EXTENSION_NAME;
+        exts[en_cnt++] = VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME;
+        if (pr.apiVersion < VK_API_VERSION_1_2 && has_bda_ext)
+            exts[en_cnt++] = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
+        if (has_pep) {
+            exts[en_cnt++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+            pep.pNext = &en_frq;
+            dev_pnext = &pep;
+        } else {
+            dev_pnext = &en_frq;
+        }
+    } else if (has_pep) {
+        exts[en_cnt++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+        dev_pnext = &pep;
+    }
+
     VkDevice dev = NULL;
     float prio = 1.0f;
     vr = vk.CreateDevice(pd, &(VkDeviceCreateInfo){T(DEVICE_CREATE_INFO),
-        .pNext = has_pep ? &pep : NULL,
-        .enabledExtensionCount = has_pep ? 1u : 0u,
-        .ppEnabledExtensionNames = has_pep ? exts : NULL,
+        .pNext = dev_pnext,
+        .enabledExtensionCount = en_cnt,
+        .ppEnabledExtensionNames = en_cnt ? exts : NULL,
         .queueCreateInfoCount = 1,
         .pQueueCreateInfos = &(VkDeviceQueueCreateInfo){T(DEVICE_QUEUE_CREATE_INFO), .queueFamilyIndex = qfam, .queueCount = 1, .pQueuePriorities = &prio}}, 0, &dev);
     if (vr != VK_SUCCESS) REFUSE("Vulkan device creation failed (error %d)", vr);
@@ -424,10 +512,13 @@ int main(int argc, char **argv) {
     CHECK(vk.CreateQueryPool(dev, &(VkQueryPoolCreateInfo){T(QUERY_POOL_CREATE_INFO), .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2}, 0, &qp));
     CHECK(vk.CreateFence(dev, &(VkFenceCreateInfo){T(FENCE_CREATE_INFO)}, 0, &fen));
 
-    if (!strcmp(suite, "tex") || !strcmp(suite, "occ") || !strcmp(suite, "gfx")) {
+    if (!strcmp(suite, "tex") || !strcmp(suite, "occ") || !strcmp(suite, "gfx")
+        || !strcmp(suite, "rt") || !strcmp(suite, "render_micro")) {
         if (!strcmp(suite, "tex")) run_tex_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
         else if (!strcmp(suite, "occ")) run_occ_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
-        else run_gfx_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        else if (!strcmp(suite, "gfx")) run_gfx_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
+        else if (!strcmp(suite, "rt")) run_rt_suite(dev, &pr, &drv, &mp, q, cb, qp, fen, has_pep, rt_scratch_align, chip, iters);
+        else run_render_micro_suite(dev, pd, &pr, &drv, &mp, q, cb, qp, fen, has_pep, chip, iters);
         vk.DestroyFence(dev, fen, 0);
         vk.DestroyQueryPool(dev, qp, 0);
         vk.DestroyCommandPool(dev, cp, 0);

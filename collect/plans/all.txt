@@ -11,11 +11,13 @@ raw_cases 3                    # 1s [any] two launches and a barrier
 raw_cases 4                    # 1s [any] [opt] one launch that reads its size from memory
 measure verify                 # 2s [any] arithmetic, memory and register probes against the CPU
 
-# ---- 2. Vulkan register-spill, 2D texture, occupancy & graphics calibration sweeps ----
+# ---- 2. Vulkan register-spill, 2D texture, occupancy, graphics, RT & render-micro sweeps ----
 vk_spill                       # 40s [any] [opt] Vulkan register-spill and occupancy sweep
 vk_tex                         # 25s [any] [opt] Vulkan 2D texture and imageStore throughput sweep
 vk_occ                         # 20s [any] [opt] Vulkan register-occupancy latency-hiding sweep
 vk_gfx                         # 25s [any] [opt] Vulkan graphics pipeline (FS/VS/interp/MRT) sweep
+vk_rt                          # 30s [any] [opt] Vulkan rayQuery/BVH traversal and SCS sweep
+vk_render_micro                # 25s [any] [opt] Vulkan HSR, ROP blend, LOAD_OP, ZLS and tiler sweep
 
 # ---- 3. Compute hardware timings and peaks ----
 measure round                  # 4s barriers
