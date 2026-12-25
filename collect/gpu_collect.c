@@ -213,8 +213,15 @@ row(const char *line, size_t n) /* one whole line, on disk before we go on */
 static void note(const char *f, ...) { if (!local) return; fprintf(local, "[%9.3f] ", at()); va_list a; va_start(a, f); vfprintf(local, f, a); va_end(a); fputc('\n', local); fflush(local); }
 
 /* ---- the plan ---- */
-struct step { char command[160], name[192], about[120]; double seconds; const struct program *program; struct text cases; const char *status; /* in the file we resume */ bool done, left_out, uncleared, any /* cleared for chips that take only strong barriers */, optional; /* a chip may refuse it and still pass the check */ };
+struct step { char command[160], name[192], about[120]; double seconds; const struct program *program; struct text cases; const char *status; /* in the file we resume */ bool done, left_out, uncleared, any /* cleared for chips that take only strong barriers */, optional /* a chip may refuse it and still pass the check */, r2; /* opt-in R2 tiler-overflow step, single-die G16 only */ };
 static struct step steps[256]; static uint32_t step_n;
+static const char r2_plan_text[] =
+   "litmus_render R2 4 1024 1 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 2 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 3 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 4 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n";
+static bool r2_allowed(const struct drm_aurora_device_info *i) { return i->gpu_generation == 16 && i->hal_generation >= 200 && i->hal_generation < 400 && i->num_dies == 1; }
+#define R2_BLOCKED "R2 tiler-overflow test is disabled on non-G16 (G13/G14/G15/G17/G18+) and multi-die chips for firmware safety; single-die G16 only"
 static void
 read_plan(const char *text, const char *from)
 {
@@ -229,7 +236,7 @@ read_plan(const char *text, const char *from)
       for (char *c = s; *c; c++) if (*c < 32 || *c > 126 || *c == '"' || *c == '\\') DIE("%s line %d: strange character", from, number);
       snprintf(p->command, sizeof(p->command), "%s", s); const size_t w = strcspn(s, " "); for (uint32_t i = 0; i < N(programs); i++) if (strlen(programs[i].name) == w && !strncmp(s, programs[i].name, w)) p->program = &programs[i];
       if (!p->program) DIE("%s line %d: there is no program %.*s here", from, number, (int)w, s);
-      if (about) { char *end; p->seconds = strtod(about, &end); if (*end == 's' && end != about) end++; else { p->seconds = 0; end = about; } end += strspn(end, " "); for (;;) { if (!strncmp(end, "[any] ", 6)) p->any = true; else if (!strncmp(end, "[opt] ", 6)) p->optional = true; else break; end += 6; } snprintf(p->about, sizeof(p->about), "%s", end); }
+      if (about) { char *end; p->seconds = strtod(about, &end); if (*end == 's' && end != about) end++; else { p->seconds = 0; end = about; } end += strspn(end, " "); for (;;) { if (!strncmp(end, "[any] ", 6)) { p->any = true; end += 6; } else if (!strncmp(end, "[opt] ", 6)) { p->optional = true; end += 6; } else if (!strncmp(end, "[r2] ", 5)) { p->r2 = true; end += 5; } else break; } snprintf(p->about, sizeof(p->about), "%s", end); }
       if (!p->seconds) p->seconds = 20;
       step_n++;
    }
@@ -848,7 +855,7 @@ gate(uint32_t i) /* a check that did not pass makes the steps that rest on it wo
       }
    return NULL;
 }
-static double left(uint32_t i) { double s = 0; for (; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external)) s += steps[i].seconds + 0.5; return s; }
+static double left(uint32_t i) { double s = 0; for (; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared && !(steps[i].r2 && info.gpu_generation && !r2_allowed(&info)) && !(*raw_unsupported && !steps[i].program->external)) s += steps[i].seconds + 0.5; return s; }
 
 #define UNCLEARED "not testable on this chip: it gets only strong barriers, and this test needs others"
 /* ---- the fleet: what must be true before anything runs on a Mac that is not ours ---- */
@@ -867,6 +874,7 @@ fleet_step(int argc, char **argv) /* is this a step of a built-in plan? Nothing 
 {
    char want[160] = ""; for (int i = 0; i < argc; i++) { const size_t n = strlen(want); snprintf(want + n, sizeof(want) - n, "%s%s", i ? " " : "", argv[i]); }
    for (uint32_t k = 0; k < N(fleets); k++) { step_n = 0; memset(steps, 0, sizeof(steps)); read_plan(fleet_text(&fleets[k]), fleets[k].name); for (uint32_t i = 0; i < step_n; i++) if (!strcmp(steps[i].command, want)) return true; }
+   step_n = 0; memset(steps, 0, sizeof(steps)); read_plan(r2_plan_text, "with-r2"); for (uint32_t i = 0; i < step_n; i++) if (!strcmp(steps[i].command, want)) return true;
    return false;
 }
 static char unsupported[300]; /* why no step can run on this chip */
@@ -938,7 +946,7 @@ preflight(const struct fleet *f)
    if (info.num_dies == 2 && !two_dies) { snprintf(unsupported, sizeof(unsupported), "the %s has two dies, and these tests are new on such chips; pass --two-dies to run the safe two-die plan", chip); return -1; }
    if (info.num_dies == 2 && strcmp(f->name, "ultra") && strcmp(f->name, "check") && strcmp(f->name, "dies") && strcmp(f->name, "first")) { snprintf(unsupported, sizeof(unsupported), "on a chip with two dies (%s) only ultra, check, dies and first may run so far", chip); return -1; }
    uint32_t n = 0, raw_n = 0, ext_n = 0;
-   for (uint32_t i = 0; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared) {
+   for (uint32_t i = 0; i < step_n; i++) if (!steps[i].left_out && !steps[i].uncleared && !(steps[i].r2 && !r2_allowed(&info))) {
       n++; if (steps[i].program->external) ext_n++; else raw_n++;
    }
    if (!n) snprintf(unsupported, sizeof(unsupported), "%s", UNCLEARED);
@@ -951,7 +959,7 @@ preflight(const struct fleet *f)
    history(); if (f->needs && !has_passed("check")) DIE("run \"" NAME " check\" first; it has not opened the way in this folder since the Mac was started");
    if (f->needs && !has_passed(f->needs)) DIE("run \"" NAME " %s\" first; it has not passed in this folder since the Mac was started", f->needs);
    if (info.num_dies == 2 && !strcmp(f->name, "first") && !has_passed("dies")) DIE("run \"" NAME " dies --two-dies\" first; it has not passed in this folder since the Mac was started");
-   bool renders = false; for (uint32_t i = 0; i < step_n; i++) renders |= !steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external) && strstr(steps[i].program->name, "render");
+   bool renders = false; for (uint32_t i = 0; i < step_n; i++) renders |= !steps[i].left_out && !steps[i].uncleared && !(steps[i].r2 && !r2_allowed(&info)) && !(*raw_unsupported && !steps[i].program->external) && strstr(steps[i].program->name, "render");
    if (renders && raw_render_context(&info) && !has_passed("render-first") && !has_passed("second") && !f->small) /* the render context is ours only on paper */
       DIE("nobody has run our renders on this kind of chip yet. Run \"" NAME " render-first\" first, or add --no-render to leave the rendering out; \"render-first\" has not passed in this folder since the Mac was started");
    const char *p = power_wait(BATTERY_START, "start"); if (p) DIE("%s", p);
@@ -970,6 +978,7 @@ static const char usage[] =
    "  (default)      all: one-shot probe (~15-19 min) — check, Vulkan spill/texture/occupancy/graphics/RT/render-micro sweeps, compute/render timings & peaks, and safe ordering tests\n"
    "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill/texture/occupancy/RT sweeps, single-queue compute ordering)\n"
    "  --no-render    skip rendering steps\n"
+   "  --with-r2      opt-in: append gated R2 tiler-overflow steps (single-die G16 only; refused on G13-G15/G17+/Ultra)\n"
    "  --list         show the steps of the plan and exit\n"
    "  --yes          do not prompt before starting\n"
    "Individual sub-plans (if requested): check, first, second, more, dies, reads, images, render-first, ultra\n"
@@ -982,6 +991,7 @@ static const char usage[] =
    "  --resume FILE      go on with an earlier run and add to its file\n"
    "  --after-recovery   start although the GPU has failed since the Mac was started, and do not stop when it has to be reset\n"
    "  --plan FILE        run other steps than the built-in ones\n"
+   "  --with-r2          opt-in: append gated R2 tiler-overflow steps (single-die G16 only; refused on G13-G15/G17+/Ultra)\n"
    "  --yes              do not ask before starting\n";
 #endif
 
@@ -1001,25 +1011,28 @@ main(int argc, char **argv)
    for (int f = 0; f < 3; f++) if (fcntl(f, F_GETFD) < 0) open("/dev/null", O_RDWR);
    started = clock_s(CLOCK_MONOTONIC); find_user();
 #ifdef FLEET
-   const struct fleet *fleet = NULL; bool render = true; (void)only;
+   const struct fleet *fleet = NULL; bool render = true, with_r2 = false; (void)only;
    for (int i = 1; i < argc; i++) {
       const char *a = argv[i]; bool known = false; for (uint32_t k = 0; k < N(fleets) && !fleet; k++) if (!strcmp(a, fleets[k].name)) { fleet = &fleets[k]; known = true; }
-      if (!strcmp(a, "--list")) list = true; else if (!strcmp(a, "--yes")) yes = true; else if (!strcmp(a, "--no-render")) render = false; else if (!strcmp(a, "--two-dies")) two_dies = true; else if (!known) { fputs(usage, stdout); return strcmp(a, "--help") && strcmp(a, "-h") ? 2 : 0; }
+      if (!strcmp(a, "--list")) list = true; else if (!strcmp(a, "--yes")) yes = true; else if (!strcmp(a, "--no-render")) render = false; else if (!strcmp(a, "--two-dies")) two_dies = true; else if (!strcmp(a, "--with-r2")) with_r2 = true; else if (!known) { fputs(usage, stdout); return strcmp(a, "--help") && strcmp(a, "-h") ? 2 : 0; }
    }
    if (!fleet) {
       const char *def = two_dies ? "ultra" : "all";
       for (uint32_t k = 0; k < N(fleets); k++) if (!strcmp(fleets[k].name, def)) { fleet = &fleets[k]; break; }
    }
    plan = fleet->name; read_plan(fleet_text(fleet), plan); our_fans = fleet->fans;
+   if (with_r2 && render && !two_dies && strcmp(plan, "ultra") && strcmp(plan, "dies")) read_plan(r2_plan_text, "with-r2");
    uint32_t chosen = 0; for (uint32_t i = 0; i < step_n; i++) { steps[i].left_out = !render && (strstr(steps[i].program->name, "render") || !strcmp(steps[i].program->name, "vk_gfx")); chosen += !steps[i].left_out; }
 #else
+   bool with_r2 = false;
    for (int i = 1; i < argc; i++) {
       const bool more = i + 1 < argc; const char *a = argv[i];
-      if (!strcmp(a, "--list")) list = true; else if (!strcmp(a, "--after-recovery")) after = true; else if (!strcmp(a, "--yes")) yes = true;
+      if (!strcmp(a, "--list")) list = true; else if (!strcmp(a, "--after-recovery")) after = true; else if (!strcmp(a, "--yes")) yes = true; else if (!strcmp(a, "--with-r2")) with_r2 = true;
       else if (!strcmp(a, "--plan") && more) plan = argv[++i]; else if (!strcmp(a, "--resume") && more) resume = argv[++i]; else if (!strcmp(a, "--only") && more && only_n < N(only)) only[only_n++] = argv[++i];
       else { fputs(usage, stdout); return strcmp(a, "--help") && strcmp(a, "-h"); }
    }
    read_plan(plan ? read_file(plan, NULL) : plan_text, plan ? plan : "the plan"); if (plan) plan = "other"; else plan = "built-in";
+   if (with_r2) read_plan(r2_plan_text, "with-r2");
    uint32_t chosen = 0; for (uint32_t i = 0; i < step_n; i++) { struct step *p = &steps[i]; p->left_out = only_n; for (uint32_t k = 0; k < only_n; k++) if (!strncmp(p->name, only[k], strlen(only[k]))) p->left_out = false; chosen += !p->left_out; }
 #endif
    if (!chosen) DIE(FLEET_ ? "every step of this plan renders, so --no-render leaves nothing to do" : "no step begins like that; --list shows them");
@@ -1053,7 +1066,7 @@ main(int argc, char **argv)
       struct step *p = &steps[i]; if (p->done) p->left_out = true; else if (!p->status) continue;
       else if (!strcmp(p->status, "start") || !strcmp(p->status, "gpu_error") || !strcmp(p->status, "refused")) { p->left_out = true; printf("Not repeating \"%s\": it %s last time. To repeat it, add  --only \"%s\"\n", p->name, !strcmp(p->status, "start") ? "was cut off, perhaps by a crash" : !strcmp(p->status, "refused") ? "did not support this chip" : "upset the GPU", p->name); }
    }
-   chosen = 0; for (uint32_t i = 0; i < step_n; i++) { chosen += !steps[i].left_out; traces |= !steps[i].left_out && !steps[i].uncleared && !(*raw_unsupported && !steps[i].program->external) && steps[i].program->traced; } if (!chosen) { printf("Nothing left to do in %s.\n", resume ? resume : "this plan"); return 0; }
+   chosen = 0; for (uint32_t i = 0; i < step_n; i++) { chosen += !steps[i].left_out; traces |= !steps[i].left_out && !steps[i].uncleared && !(steps[i].r2 && !r2_allowed(&info)) && !(*raw_unsupported && !steps[i].program->external) && steps[i].program->traced; } if (!chosen) { printf("Nothing left to do in %s.\n", resume ? resume : "this plan"); return 0; }
 
    bool mains; int battery; power(&mains, &battery);
    bool loads = false; for (uint32_t i = 0; i < step_n; i++) loads |= !steps[i].left_out && (strstr(steps[i].command, "+load") || strstr(steps[i].command, " busy"));
@@ -1102,12 +1115,13 @@ main(int argc, char **argv)
    for (uint32_t i = 0; i < step_n && !stop; i++) {
       struct step *p = &steps[i]; if (p->left_out) continue;
       const char *raw_skip = *raw_unsupported && !p->program->external ? raw_unsupported : NULL;
-      const char *skip = p->uncleared ? UNCLEARED : raw_skip;
+      const char *r2_skip = p->r2 && !r2_allowed(&info) ? R2_BLOCKED : NULL;
+      const char *skip = r2_skip ? r2_skip : p->uncleared ? UNCLEARED : raw_skip;
 #ifdef FLEET
       const char *power_now = power_wait(BATTERY_GO_ON, "go on"); if (stop) break; if (kernel_error && !after) { broke = true; break; } if (power_now) { snprintf(why_end, sizeof(why_end), "%s", power_now); break; }
       if (!skip) skip = at() + p->seconds > run_end ? "no time left" : written > FILE_MAX ? "the results file is full" : NULL;
 #endif
-      const double rest = left(i); const struct step *failed = gate(i); const bool cannot = p->uncleared || raw_skip != NULL || (!skip && failed && !strcmp(failed->status, "refused")); FMT(320, why, "%s%s", skip ? skip : failed ? failed->command : memory_mb() < step_mb(p) + SPARE_MB ? "too little free memory" : "", !skip && failed ? cannot ? " is not supported on this chip" : " did not pass" : ""); printf("[%2u/%u, %s%.0f min left] %s (%s) ... ", ++n, chosen, FLEET_ ? "at most " : "", ceil(rest / 60), *p->about ? p->about : "step", p->command); fflush(stdout);
+      const double rest = left(i); const struct step *failed = gate(i); const bool cannot = p->uncleared || r2_skip != NULL || raw_skip != NULL || (!skip && failed && !strcmp(failed->status, "refused")); FMT(320, why, "%s%s", skip ? skip : failed ? failed->command : memory_mb() < step_mb(p) + SPARE_MB ? "too little free memory" : "", !skip && failed ? cannot ? " is not supported on this chip" : " did not pass" : ""); printf("[%2u/%u, %s%.0f min left] %s (%s) ... ", ++n, chosen, FLEET_ ? "at most " : "", ceil(rest / 60), *p->about ? p->about : "step", p->command); fflush(stdout);
       if (*why) { struct text t = {0}; add(&t, "{\"collect\":\"step\",\"step\":\"%s\",\"status\":\"%s\",\"at\":%.1f,\"why\":", p->name, cannot ? "refused" : "skipped", at()); add_string(&t, why); add(&t, "}"); row(t.s, t.n); free(t.s); p->status = cannot ? "refused" : "skipped"; printf("%s: %s\n", cannot ? "not supported" : "skipped", why); refused += cannot; continue; }
       struct run r = {0}; const double t0 = at(); p->status = run_step(p, &r); p->done = !strcmp(p->status, "done"); good += p->done; refused += !strcmp(p->status, "refused"); const bool wrong = !p->done && strcmp(p->status, "refused") && strcmp(p->status, "skipped") && !r.stopped; bad += wrong;
       if (p->done) printf("ok, %u result%s, %.0f s\n", r.rows, r.rows == 1 ? "" : "s", at() - t0); else printf("%s: %s\n", !strcmp(p->status, "refused") ? "not supported on this chip" : !strcmp(p->status, "gpu_error") ? "GPU ERROR" : p->status, r.last);

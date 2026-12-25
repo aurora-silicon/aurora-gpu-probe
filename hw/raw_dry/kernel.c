@@ -260,13 +260,19 @@ ioctl(int fd, unsigned long req, ...)
       return 0; }
    case DRM_IOCTL_AURORA_GEM_MMAP_OFFSET: ((struct drm_aurora_gem_mmap_offset *)a)->offset = bos[((struct drm_aurora_gem_mmap_offset *)a)->handle].at; return 0;
    case DRM_IOCTL_AURORA_VM_BIND: return bind(a);
-   case DRM_IOCTL_AURORA_QUEUE_CREATE: { struct drm_aurora_queue_create *c = a; if (queue_count == 64) { errno = ENOSPC; return -1; }
-      struct queue *q = &queues[queue_count++]; *q = (struct queue){.ring = take(RING), .progress = take(RAW_PAGE)}; c->queue_id = queue_count; c->ring_bytes = RING; c->ring_mmap_offset = q->ring; c->progress_mmap_offset = q->progress; return 0; }
+   case DRM_IOCTL_AURORA_QUEUE_CREATE: { struct drm_aurora_queue_create *c = a;
+      uint32_t idx = 0; while (idx < queue_count && queues[idx].ring) idx++;
+      if (idx == 64) { errno = ENOSPC; return -1; }
+      if (idx == queue_count) queue_count++;
+      struct queue *q = &queues[idx]; *q = (struct queue){.ring = take(RING), .progress = take(RAW_PAGE)}; c->queue_id = idx + 1; c->ring_bytes = RING; c->ring_mmap_offset = q->ring; c->progress_mmap_offset = q->progress; return 0; }
+   case DRM_IOCTL_AURORA_QUEUE_DESTROY: { struct drm_aurora_queue_destroy *d = a;
+      if (d->queue_id && d->queue_id <= queue_count) queues[d->queue_id - 1] = (struct queue){0};
+      return 0; }
    case DRM_IOCTL_AURORA_KICK: return kick(a);
    case DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD: ((struct drm_syncobj_handle *)a)->fd = dup(fake); return 0;
    case DRM_IOCTL_SYNCOBJ_CREATE: ((struct drm_syncobj_create *)a)->handle = ++sync_count; return 0;
    case DRM_IOCTL_SYNCOBJ_WAIT: return sync_wait(a);
-   case DRM_IOCTL_SYNCOBJ_RESET: case DRM_IOCTL_GEM_CLOSE: return 0;
+   case DRM_IOCTL_SYNCOBJ_RESET: case DRM_IOCTL_SYNCOBJ_DESTROY: case DRM_IOCTL_GEM_CLOSE: return 0;
    }
    DRY("a request this file does not know: %lx", req);
 }

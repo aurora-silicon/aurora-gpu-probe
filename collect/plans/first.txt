@@ -35,6 +35,9 @@ litmus C5:1/4                          # 6s when launch arguments are read; one 
 litmus C5:2/4                          # 6s when launch arguments are read; one or two packets at a time
 litmus C5:3/4                          # 6s when launch arguments are read; one or two packets at a time
 litmus C5:4/4                          # 6s when launch arguments are read; one or two packets at a time
+litmus streamorder:1/3                 # 3s do launches in one stream start in order
+litmus streamorder:2/3                 # 3s do launches in one stream start in order
+litmus streamorder:3/3                 # 3s do launches in one stream start in order
 litmus C2ends:1/4+load                 # 6s what the end of a packet publishes, with busy CPUs
 litmus C2ends:2/4+load                 # 6s what the end of a packet publishes, with busy CPUs
 litmus C2ends:3/4+load                 # 6s what the end of a packet publishes, with busy CPUs

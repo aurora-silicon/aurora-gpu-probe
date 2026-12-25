@@ -31,6 +31,9 @@ litmus C5:1/4                  # 6s when launch arguments are read
 litmus C5:2/4                  # 6s when launch arguments are read
 litmus C5:3/4                  # 6s when launch arguments are read
 litmus C5:4/4                  # 6s when launch arguments are read
+litmus streamorder:1/3         # 3s do launches in one stream start in order
+litmus streamorder:2/3         # 3s do launches in one stream start in order
+litmus streamorder:3/3         # 3s do launches in one stream start in order
 litmus C4image:1/3             # 8s compute write to texture read in one packet
 litmus C4image:2/3             # 8s compute write to texture read in one packet
 litmus C4image:3/3             # 8s compute write to texture read in one packet
