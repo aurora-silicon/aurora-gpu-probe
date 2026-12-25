@@ -130,11 +130,20 @@ probe_plans() { unset FAKE_PLAN; local p; for p in all ultra check first second 
 probe_r2_gate() {
    plan 'fake ok # 1s [any] ok\n'
    local c
-   for c in "13G 100 1" "14G 100 1" "15G 100 1" "18G 400 1"; do
+   for c in "13G 100 1" "14G 100 1" "15G 100 1" "17G 300 1" "17C 300 1" "18G 400 1"; do
       fresh; FAKE_GPU=$c $k --with-r2 --yes > screen
       is "R2 safety-refused on $c without running GPU work" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused refused refused refused end partial false"
-      has "   records R2 safety reason on $c" "single-die G16-G17 only" ./*.jsonl
-   done; }
+      has "   records R2 safety reason on $c" "single-die G16 only" ./*.jsonl
+   done
+   plan 'fake ok # 1s [any] ok\nlitmus_render R2 4 1024 1 256 allow-overflow # 8s [opt] [r2] r2\n'
+   for c in "16D 200 2" "17D 300 2 3"; do
+      fresh; FAKE_GPU=$c $k check --two-dies --yes > screen
+      is "R2 safety-refused on two-die $c without running GPU work" "$? $(states ./*.jsonl)$(verdict ./*.jsonl)" "5 done refused end partial false"
+      has "   records R2 safety reason on $c" "single-die G16 only" ./*.jsonl
+   done
+   plan 'fake ok # 1s [any] ok\n'
+   fresh; FAKE_GPU="17D 300 2 3" $k --two-dies --with-r2 --yes > screen
+   is "two-die --two-dies --with-r2 omits R2 on ultra" "$? $(grep -c 'litmus_render R2' ./*.jsonl) $(verdict ./*.jsonl)" "0 0 end pass false"; }
 
 paper_chip() { local g=$1 line p a n=0 no=0 bad=; while read -r line; do read -ra a <<< "$line"; p=${a[0]}; a=("${a[@]:1}")
       case $p in litmus) a[0]=${a[0]%%[:+]*}:1/100;; litmus_render) a=("${a[0]}" 0.05 "${a[2]}" "${a[3]}");; esac
@@ -148,7 +157,7 @@ probe_paper() { local c g
    is "g15d: refuses all" "$(cat g15d.said)" "0 $n_ "
    is "g15g-old: refuses all without spill launch" "$(cat g15g-old.said)" "0 $n_ "
    for g in g13d g14d g17d g13g g13s g13c g14g g14s g14c g15g g15g-8c g15s g15c g16g g16s g16c g17p g17p-new g17g g17s g17c; do
-      is "$g: all $n_ ordering/render kinds on paper" "$(cat $g.said)" "$([ "${g#g15}" = "$g" ] && echo "$n_ 0 " || echo "7 $((n_ - 7)) ")"
+      is "$g: all $n_ ordering/render kinds on paper" "$(cat $g.said)" "$([ "${g#g15}" = "$g" ] && echo "$n_ 0 " || echo "8 $((n_ - 8)) ")"
    done
    for g in g15g g15g-8c; do
       local rc_ok=0 rc_ref=0 rc_bad=
@@ -172,16 +181,20 @@ probe_paper() { local c g
    is "g18g (M6 HAL400): all [any] peaks steps pass M6 packet checks" "$? $(($(grep -c '^PACKET' pm6.o) > 0)) $(grep -c 'would refuse' pm6.e)" "0 1 0"
    RAW_DRY=g18g RAW_DRY_KIT=1 timeout 60 "$t/paper_measure" launch alu memory owner occupancy placement lanes footprint reach core crowd > mm6.o 2> mm6.e
    is "g18g (M6 HAL400): all [any] measure steps pass M6 packet checks" "$? $(($(grep -c '^PACKET' mm6.o) > 0)) $(grep -c 'would refuse' mm6.e)" "0 1 0"
-   for g in g13g g14g g15g g17d g18g; do
-      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.2 512 1 256 allow-overflow > $g.r2.o 2> $g.r2.e
+   RAW_DRY=g18g RAW_DRY_KIT=1 timeout 60 "$t/paper_litmus" streamorder:1/100 > sm6.o 2> sm6.e
+   is "g18g (M6 HAL400): streamorder passes M6 packet checks without indirect dispatch" "$? $(($(grep -c '^PACKET' sm6.o) > 0)) $(grep -c 'would refuse' sm6.e) $(($(grep -c '"test":"stream order"' sm6.o) > 0))" "0 1 0 1"
+   for g in g13g g14g g15g g17p g17g g17c g17d g18g; do
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.2 1024 1 256 allow-overflow > $g.r2.o 2> $g.r2.e
       is "R2 paper hard-refused on $g even with allow-overflow" "$? $(grep -c '^PACKET' $g.r2.o) $(grep -c '"skipped for safety"' $g.r2.o)" "3 0 1"
    done
-   for g in g16g g17c; do
-      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.2 512 1 256 > $g.r2no.o 2> $g.r2no.e
+   for g in g16g g16s g16c; do
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.2 1024 1 256 > $g.r2no.o 2> $g.r2no.e
       is "R2 paper refused on $g without opt-in" "$? $(grep -c '^PACKET' $g.r2no.o) $(grep -c '"skipped for safety"' $g.r2no.o)" "3 0 1"
-      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.5 512 1 256 allow-overflow > $g.r2ok.o 2> $g.r2ok.e
-      is "R2 paper opted-in on $g runs valid probe packets and stops cleanly at draw limit" "$? $(($(grep -c '^PACKET' $g.r2ok.o) > 0)) $(grep -c 'would refuse' $g.r2ok.e) $(grep -c '"no overflow within safety limits"' $g.r2ok.o)" "3 1 0 1"
-   done; }
+      RAW_DRY=$g RAW_DRY_KIT=1 timeout 20 "$t/paper_litmus_render" R2 0.5 1024 1 256 allow-overflow > $g.r2ok.o 2> $g.r2ok.e
+      is "R2 paper opted-in on $g runs valid probe packets and exits 0 at draw limit" "$? $(($(grep -c '^PACKET' $g.r2ok.o) > 0)) $(grep -c 'would refuse' $g.r2ok.e) $(grep -c '"no overflow within safety limits"' $g.r2ok.o)" "0 1 0 1"
+   done
+   RAW_DRY=g16g RAW_DRY_KIT=1 RL_OVERFLOW=1 timeout 20 "$t/paper_litmus_render" R2 0.5 1024 1 1024 > g16g.r2cap.o 2> g16g.r2cap.e
+   is "R2 paper enforces 256-draw cap unconditionally under RL_OVERFLOW=1" "$? $(grep -c '"draw_limit":256' g16g.r2cap.o)" "0 1"; }
 
 here=$PWD; export FAKE_HOST=$(uname -n) FAKE_ALLOW_ROOT=1
 groups="probe_refuses_chip probe_refuses_state probe_flow probe_spill probe_fans probe_private probe_messages probe_dies probe_plans probe_r2_gate probe_paper"

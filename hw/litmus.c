@@ -508,76 +508,117 @@ c5(void)
    }
 }
 
-/* ---- streamorder: A_STREAM_ORDER ("launches in the same compute packet start in stream order").
- * Launch 1 reads indirect workgroup counts from memory (OLD) while Launch 2 overwrites that memory (NEW)
- * in the same packet with no barrier between them (reuse argument memory). Under A_STREAM_ORDER + ARGS_LATCHED,
- * Launch 1 must start and latch OLD before Launch 2 starts and writes NEW, even behind a crowd launch that fills
- * the cores or across back-to-back pairs. Controls reverse the order in the same packet (no barrier) or run the
- * overwrite on a second queue with no sync (where start order is not guaranteed). ---- */
+/* ---- streamorder: do launches in one compute stream start in order (A_STREAM_ORDER)?
+ * Launch A (`count`, spanning multiple waves across all cores) atomically increments mark[tid] at
+ * entry on threadgroup 0 (tid 0..63) while its remaining threadgroups keep the CDM busy.
+ * Launch B (`get`, 64 threads, spin=1) reads mark[0..63] from a fresh uncached slice.
+ * Reading 0 means B's load reached L2 before A's threadgroup-0 entry atomic: B started before A.
+ * Same-kind failing controls with zero artificial head start:
+ *   - "two queues, concurrent": exact same Launch A on q1 and Launch B on q2, released together
+ *     from a shared gate syncobj with alternating submission order (single-die chips only).
+ *   - "b, a": exact same Launch B immediately before Launch A in one packet (0 launches head start).
+ * Reference: "a, strong, b" places a strong barrier between A and B and must have 0 wrong rounds.
+ * Uses no indirect dispatch, so it runs on G13-G18 (including M3/G15). ---- */
 static void
 stream_order(void)
 {
-   enum { OLD_SO = 128, NEW_SO = 1, PAIRS_SO = 4, SO_PASSES = 6 };
-   if (!r.indirect) raw_refuse(&r, "a launch that reads its counts from memory");
-   if (!tallies.va) tallies = raw_alloc(&r, 4096, RAW_READBACK);
+   enum { CHECK = 64, SLOTS_SO = 16, PAIRS_SO = 4, SO_PASSES = 6 };
    buffers();
-   const uint32_t brief = spins(crowd(), 200);
+   const char *const cnt = r.info.gpu_generation == 13 && r.info.gpu_variant != 'G' ? "count_g13x" : "count";
+   uint32_t a_threads = r.info.num_cores_total * 512;
+   if (a_threads < 16384) a_threads = 16384;
+   if (a_threads > 65536) a_threads = 65536;
+   const uint64_t slot_bytes = (uint64_t)a_threads * 4;
+   const uint32_t brief = spins(crowd(), 150);
    const bool use_two = r.info.num_dies == 1 && two_queues();
+   const uint32_t gate_spin = use_two ? spins(64, 150) : 1;
    struct raw_queue *const q1 = use_two ? first : &q;
-   enum kind { REV_16, REV_CROWD, OTHER_Q, DIRECT, CROWD, CROWD_BAR, FOUR_PAIRS, REF };
+   enum kind { TWO_Q, REV, DIRECT, CROWD, FOUR_PAIRS, REF };
    const struct { const char *name; enum role role; enum kind kind; } v[] = {
-      {"overwrite, 16 launches, args", ORDER_CONTROL, REV_16},
-      {"overwrite, long launch, args", ORDER_CONTROL, REV_CROWD},
-      {"other queue overwrites", ORDER_CONTROL, OTHER_Q},
-      {"args, overwrite", VARIANT, DIRECT},
-      {"crowd, args, overwrite", VARIANT, CROWD},
-      {"crowd, strong, args, overwrite", VARIANT, CROWD_BAR},
-      {"4 pairs, args then overwrite", VARIANT, FOUR_PAIRS},
-      {"args, memory, overwrite", REFERENCE, REF},
+      {"two queues, concurrent", ORDER_CONTROL, TWO_Q},
+      {"b, a", ORDER_CONTROL, REV},
+      {"a, b", VARIANT, DIRECT},
+      {"crowd, a, b", VARIANT, CROWD},
+      {"a, b (4 pairs)", VARIANT, FOUR_PAIRS},
+      {"a, strong, b", REFERENCE, REF},
    };
-   for (uint32_t pass = 0; pass < passes(SO_PASSES); pass++) for (uint32_t k = 0; k < stores(); k++) {
-      if (!k) new_args();
+   for (uint32_t pass = 0; pass < passes(SO_PASSES); pass++) {
       struct count c[N(v)]; for (uint32_t i = 0; i < N(v); i++) c[i] = (struct count){.name = v[i].name, .role = v[i].role};
-      const double stop = raw_now() + 0.45;
-      while (c[0].rounds < ROUNDS / 4 && raw_now() < stop) for (uint32_t i = 0; i < N(v); i++) {
-         if (v[i].kind == OTHER_Q && !use_two) continue;
+      const double stop = raw_now() + 0.5;
+      uint32_t flip = 0;
+      while (c[REV].rounds < ROUNDS / 4 && raw_now() < stop) for (uint32_t i = 0; i < N(v); i++) {
+         if (v[i].kind == TWO_Q && !use_two) continue;
          if (v[i].kind == FOUR_PAIRS) {
-            uint64_t at[PAIRS_SO]; uint32_t before[PAIRS_SO];
-            begin();
-            for (uint32_t j = 0; j < PAIRS_SO; j++) { at[j] = slot_va(turn++); before[j] = tally(j); set(at[j], OLD_SO); }
-            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
-            begin();
-            for (uint32_t j = 0; j < PAIRS_SO; j++) { count_groups(at[j], j, 1); put(store[k], at[j], 1, NEW_SO, 1, 0); }
-            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
-            uint32_t bad_any = 0, stale_cnt = 0, other_cnt = 0;
+            uint64_t at[PAIRS_SO];
             for (uint32_t j = 0; j < PAIRS_SO; j++) {
-               const uint32_t got = tally(j) - before[j];
-               if (got != OLD_SO * 64) { bad_any = 1; if (got == NEW_SO * 64) stale_cnt++; else other_cnt++; }
+               const uint32_t sl = turn++ % SLOTS_SO;
+               at[j] = maps[0].a.va + sl * slot_bytes;
+               memset((char *)maps[0].a.cpu + sl * slot_bytes, 0, CHECK * 4);
             }
-            tried(&c[i]); c[i].bad += bad_any; c[i].words += stale_cnt; c[i].other += other_cnt;
+            memset(out.cpu, 0xaa, PAIRS_SO * CHECK * 4);
+            __atomic_thread_fence(__ATOMIC_SEQ_CST);
+            begin();
+            for (uint32_t j = 0; j < PAIRS_SO; j++) {
+               LAUNCH(cnt, a_threads, 0, at[j], a_threads, a_threads);
+               word(0);
+               LAUNCH(GET, CHECK, 0, at[j], out.va + j * CHECK * 4, 1, 1 | (uint64_t)(CHECK - 1) << 32);
+               if (j + 1 < PAIRS_SO) word(0);
+            }
+            word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
+            uint32_t zeros = 0, other = 0;
+            const uint32_t *o = out.cpu;
+            for (uint32_t j = 0; j < PAIRS_SO; j++) for (uint32_t t = 0; t < CHECK; t++) {
+               const uint32_t got = o[j * CHECK + t] ^ t;
+               zeros += got == 0; other += got > 1;
+            }
+            tried(&c[i]); c[i].bad += (zeros || other) != 0; c[i].words += zeros; c[i].other += other;
             continue;
          }
-         const uint64_t at = slot_va(turn++); const uint32_t before = tally(0);
-         begin(); set(at, OLD_SO); word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
-         if (v[i].kind == OTHER_Q) {
-            begin(); crowd_for(brief); word(bw.strong); count_groups(at, 0, 1); word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1));
-            begin(); put(store[k], at, 1, NEW_SO, 1, 0); word(bw.strong_memory); end(second, false, 0); check(raw_kick(second));
-            check(raw_wait(second, 10)); done(q1);
+         const uint32_t sl = turn++ % SLOTS_SO;
+         const uint64_t at = maps[0].a.va + sl * slot_bytes;
+         memset((char *)maps[0].a.cpu + sl * slot_bytes, 0, CHECK * 4);
+         memset(out.cpu, 0xaa, CHECK * 4);
+         __atomic_thread_fence(__ATOMIC_SEQ_CST);
+         if (v[i].kind == TWO_Q) {
+            begin(); put(PUT, trash.va, 64, 1, gate_spin, 0); word(bw.strong_memory); end(&q, false, 0); check(raw_kick(&q));
+            begin(); LAUNCH(cnt, a_threads, 0, at, a_threads, a_threads); word(bw.strong_memory); end(q1, false, 0);
+            begin(); LAUNCH(GET, CHECK, 0, at, out.va, 1, 1 | (uint64_t)(CHECK - 1) << 32); word(bw.strong_memory); end(second, false, 0);
+            if (flip++ & 1) { check(raw_kick_after(second, &q)); check(raw_kick_after(q1, &q)); }
+            else { check(raw_kick_after(q1, &q)); check(raw_kick_after(second, &q)); }
+            check(raw_wait(&q, 10)); check(raw_wait(q1, 10)); done(second);
          } else {
             begin();
-            if (v[i].kind == REV_16) { put(store[k], at, 1, NEW_SO, 1, 0); for (int n = 0; n < 16; n++) launch(EMPTY, 64, 0, 0, (uint64_t[]){0}); count_groups(at, 0, 1); }
-            else if (v[i].kind == REV_CROWD) { put(store[k], at, 1, NEW_SO, 1, 0); crowd_for(brief); count_groups(at, 0, 1); }
-            else if (v[i].kind == DIRECT) { count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
-            else if (v[i].kind == CROWD) { crowd_for(brief); count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
-            else if (v[i].kind == CROWD_BAR) { crowd_for(brief); word(bw.strong); count_groups(at, 0, 1); put(store[k], at, 1, NEW_SO, 1, 0); }
-            else { count_groups(at, 0, 1); word(bw.strong_memory); put(store[k], at, 1, NEW_SO, 1, 0); }
+            if (v[i].kind == REV) {
+               LAUNCH(GET, CHECK, 0, at, out.va, 1, 1 | (uint64_t)(CHECK - 1) << 32);
+               word(0);
+               LAUNCH(cnt, a_threads, 0, at, a_threads, a_threads);
+            } else if (v[i].kind == DIRECT) {
+               LAUNCH(cnt, a_threads, 0, at, a_threads, a_threads);
+               word(0);
+               LAUNCH(GET, CHECK, 0, at, out.va, 1, 1 | (uint64_t)(CHECK - 1) << 32);
+            } else if (v[i].kind == CROWD) {
+               crowd_for(brief);
+               word(0);
+               LAUNCH(cnt, a_threads, 0, at, a_threads, a_threads);
+               word(0);
+               LAUNCH(GET, CHECK, 0, at, out.va, 1, 1 | (uint64_t)(CHECK - 1) << 32);
+            } else {
+               LAUNCH(cnt, a_threads, 0, at, a_threads, a_threads);
+               word(bw.strong);
+               LAUNCH(GET, CHECK, 0, at, out.va, 1, 1 | (uint64_t)(CHECK - 1) << 32);
+            }
             word(bw.strong_memory); end(q1, false, 0); check(raw_kick(q1)); done(q1);
          }
-         const uint32_t got = tally(0) - before;
-         tried(&c[i]); c[i].bad += got != OLD_SO * 64; c[i].words += got == NEW_SO * 64; c[i].other += got != OLD_SO * 64 && got != NEW_SO * 64;
+         uint32_t zeros = 0, other = 0;
+         const uint32_t *o = out.cpu;
+         for (uint32_t t = 0; t < CHECK; t++) {
+            const uint32_t got = o[t] ^ t;
+            zeros += got == 0; other += got > 1;
+         }
+         tried(&c[i]); c[i].bad += (zeros || other) != 0; c[i].words += zeros; c[i].other += other;
       }
-      SETUP(setup, "\"mapping\":\"uncached\",\"store\":\"%s\",\"pass\":%u", k ? "coherent" : "plain", pass);
-      report("stream order", setup, 12, c, N(v), ORDER_CONTROL);
+      SETUP(setup, "\"mapping\":\"uncached\",\"threads\":%u,\"pass\":%u", a_threads, pass);
+      report("stream order", setup, (uint64_t)CHECK * 4, c, N(v), ORDER_CONTROL);
    }
 }
 

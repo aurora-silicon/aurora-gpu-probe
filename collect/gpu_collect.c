@@ -213,15 +213,15 @@ row(const char *line, size_t n) /* one whole line, on disk before we go on */
 static void note(const char *f, ...) { if (!local) return; fprintf(local, "[%9.3f] ", at()); va_list a; va_start(a, f); vfprintf(local, f, a); va_end(a); fputc('\n', local); fflush(local); }
 
 /* ---- the plan ---- */
-struct step { char command[160], name[192], about[120]; double seconds; const struct program *program; struct text cases; const char *status; /* in the file we resume */ bool done, left_out, uncleared, any /* cleared for chips that take only strong barriers */, optional /* a chip may refuse it and still pass the check */, r2; /* opt-in R2 tiler-overflow step, single-die G16-G17 only */ };
+struct step { char command[160], name[192], about[120]; double seconds; const struct program *program; struct text cases; const char *status; /* in the file we resume */ bool done, left_out, uncleared, any /* cleared for chips that take only strong barriers */, optional /* a chip may refuse it and still pass the check */, r2; /* opt-in R2 tiler-overflow step, single-die G16 only */ };
 static struct step steps[256]; static uint32_t step_n;
 static const char r2_plan_text[] =
-   "litmus_render R2 4 512 1 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, G16-G17 only)\n"
-   "litmus_render R2 4 512 2 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, G16-G17 only)\n"
-   "litmus_render R2 4 512 3 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, G16-G17 only)\n"
-   "litmus_render R2 4 512 4 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, G16-G17 only)\n";
-static bool r2_allowed(const struct drm_aurora_device_info *i) { return i->gpu_generation >= 16 && i->gpu_generation <= 17 && i->hal_generation >= 200 && i->hal_generation < 400 && i->num_dies == 1; }
-#define R2_BLOCKED "R2 tiler-overflow test is disabled on pre-G16 (G13/G14/G15), G18+, and multi-die chips for firmware safety; single-die G16-G17 only"
+   "litmus_render R2 4 1024 1 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 2 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 3 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n"
+   "litmus_render R2 4 1024 4 256 allow-overflow # 8s [opt] [r2] tiler-memory overflow partial-render waits (opt-in, single-die G16 only)\n";
+static bool r2_allowed(const struct drm_aurora_device_info *i) { return i->gpu_generation == 16 && i->hal_generation >= 200 && i->hal_generation < 400 && i->num_dies == 1; }
+#define R2_BLOCKED "R2 tiler-overflow test is disabled on non-G16 (G13/G14/G15/G17/G18+) and multi-die chips for firmware safety; single-die G16 only"
 static void
 read_plan(const char *text, const char *from)
 {
@@ -978,7 +978,7 @@ static const char usage[] =
    "  (default)      all: one-shot probe (~15-19 min) — check, Vulkan spill/texture/occupancy/graphics/RT/render-micro sweeps, compute/render timings & peaks, and safe ordering tests\n"
    "  --two-dies     for two-die Ultra chips: defaults to the safe two-die plan (ultra: check, Vulkan spill/texture/occupancy/RT sweeps, single-queue compute ordering)\n"
    "  --no-render    skip rendering steps\n"
-   "  --with-r2      opt-in: append gated R2 tiler-overflow steps (single-die G16-G17 only; refused on G13-G15/G18+/Ultra)\n"
+   "  --with-r2      opt-in: append gated R2 tiler-overflow steps (single-die G16 only; refused on G13-G15/G17+/Ultra)\n"
    "  --list         show the steps of the plan and exit\n"
    "  --yes          do not prompt before starting\n"
    "Individual sub-plans (if requested): check, first, second, more, dies, reads, images, render-first, ultra\n"
@@ -991,7 +991,7 @@ static const char usage[] =
    "  --resume FILE      go on with an earlier run and add to its file\n"
    "  --after-recovery   start although the GPU has failed since the Mac was started, and do not stop when it has to be reset\n"
    "  --plan FILE        run other steps than the built-in ones\n"
-   "  --with-r2          opt-in: append gated R2 tiler-overflow steps (single-die G16-G17 only; refused on G13-G15/G18+/Ultra)\n"
+   "  --with-r2          opt-in: append gated R2 tiler-overflow steps (single-die G16 only; refused on G13-G15/G17+/Ultra)\n"
    "  --yes              do not ask before starting\n";
 #endif
 

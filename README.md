@@ -69,7 +69,7 @@ sudo ./aurora-gpu-probe --two-dies
 
 - `--list` — print all steps and estimated time without running anything.
 - `--no-render` — skip rendering steps.
-- `--with-r2` — opt-in: append gated `R2` tiler-memory overflow steps (single-die G16–G17 only; automatically safety-refused on G13–G15, G18+, and multi-die Ultra chips).
+- `--with-r2` — opt-in: append gated `R2` tiler-memory overflow steps (single-die G16 only; automatically safety-refused on G13–G15, G17+, and multi-die Ultra chips).
 - `--yes` — skip the interactive confirmation prompt.
 
 ## Submitting your results
